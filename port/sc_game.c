@@ -743,6 +743,8 @@ static int spawn_enemies(SCGame *game, const SCLevel *level)
             enemy->spawn_x = start_x + cosf(angle) * len;
             enemy->spawn_y = start_y + sinf(angle) * len;
         }
+        enemy->fly_seed = (unsigned int)count * 2654435761u +
+                          (unsigned int)i * 97u + 12345u;
         if (enemy->kind == SC_ENEMY_FLYING) {
             /* CPersBird/Wasp/Bat/Bird2: the 4x4 rect centre is startpos
                and the level endpos is the opposite corner of the patrol
@@ -774,8 +776,6 @@ static int spawn_enemies(SCGame *game, const SCLevel *level)
             enemy->behavior_timer = 0.0f;
             enemy->fly_tx = enemy->fly_ty = 0.0f;
             enemy->fly_dist = 0.0f;
-            enemy->fly_seed = (unsigned int)count * 2654435761u +
-                              (unsigned int)i * 97u + 12345u;
             if (!strcmp(spec->name, "wasp")) {
                 /* CPersWasp.Setup: starts at the box centre. */
                 enemy->spawn_x = (sx + ex) * 0.5f;
@@ -843,6 +843,15 @@ static int spawn_enemies(SCGame *game, const SCLevel *level)
         if (enemy->x < enemy->min_x) enemy->x = enemy->min_x;
         if (enemy->x > enemy->max_x) enemy->x = enemy->max_x;
         enemy->spawn_x = enemy->x; /* restart on the same valid route */
+        if (enemy->kind == SC_ENEMY_BOSS) {
+            enemy->engaged = 0;
+            enemy->behavior_state = 0;
+            enemy->behavior_timer = !strcmp(spec->name, "prof") ? 0.7f : 0.0f;
+            enemy->target_x = enemy->x;
+            enemy->target_y = enemy->y;
+            enemy->move_x = enemy->move_y = 0.0f;
+            enemy->throw_timer = 0.0f;
+        }
         count++;
     }
     return 0;
@@ -975,6 +984,26 @@ static void wasp_pick_target(SCGameEnemy *enemy)
     enemy->fly_dist = sqrtf(dx * dx + dy * dy);
 }
 
+/* SuperCowGame.PhysicGame boss trigger: camerabossrect centred on the
+   boss with size GRID_SIZE_X+2 by GRID_SIZE_Y (the same rectangle the
+   camera intro uses).  CPersProf only acts while b_bossfight is set. */
+static int boss_trigger_contains(const SCGame *game, const SCGameEnemy *enemy)
+{
+    const float half_w = 480.0f / (2.0f * 14.0f) + 1.0f;
+    const float half_h = 272.0f / (2.0f * 14.0f);
+    return fabsf(game->x - enemy->x) <= half_w &&
+           fabsf(game->y - enemy->y) <= half_h;
+}
+
+/* CMonster.GetDistToMainX: vertical mismatch hides the hero from ground
+   charges (above 1.5x height or more than 2 below the monster's feet). */
+static float boss_dist_to_main_x(const SCGame *game, const SCGameEnemy *enemy)
+{
+    float dy = game->y - enemy->y;
+    if (dy > enemy->height * 1.5f || dy < -2.0f) return 1000000.0f;
+    return game->x - enemy->x;
+}
+
 static void update_enemies(SCGame *game, const SCLevel *level, float dt)
 {
     int i;
@@ -984,6 +1013,19 @@ static void update_enemies(SCGame *game, const SCLevel *level, float dt)
         float speed_mult = 1.0f;
         if (!enemy->alive) continue;
         if (enemy->invuln_timer > 0.0f) enemy->invuln_timer -= dt;
+        if (enemy->kind == SC_ENEMY_BOSS && !enemy->engaged &&
+            boss_trigger_contains(game, enemy)) {
+            enemy->engaged = 1;
+            enemy->behavior_state = 0;
+            /* CPersProf.SetBehavior(BT_STAND): p_stand.iStageTime / 10 *
+               (5 + rand(5)) with prof_walk.anm = 1000 ms -> 0.5..0.9 s. */
+            enemy->behavior_timer = enemy_is_type(enemy, 15, "prof") ?
+                                    0.5f + 0.4f * fly_next_rand(enemy) : 0.0f;
+            enemy->attack_timer = 0.0f;
+            enemy->target_x = enemy->x;
+            enemy->target_y = enemy->y;
+            enemy->move_x = enemy->move_y = 0.0f;
+        }
         /* Stunned by a stomp or a hit: the beast holds still. */
         if (enemy->hurt_timer > 0.0f) {
             enemy->hurt_timer -= dt;
@@ -1234,78 +1276,188 @@ static void update_enemies(SCGame *game, const SCLevel *level, float dt)
             continue;
         }
         if (enemy_is_type(enemy, 7, "boss_pig")) {
-            /* CPersPig.CheckAtaka: charge when the hero is within 8 units
-               and inside the patrol span. */
-            float dx = game->x - enemy->x;
-            if (!enemy->behavior_state && fabsf(dx) > 0.5f && fabsf(dx) < 8.0f && game->x > enemy->min_x && game->x < enemy->max_x &&
-                fabsf(game->y - enemy->y) < 5.0f) {
+            /* CPersPig.CheckAtaka: charge when the hero is inside the
+               patrol span and within 8 units horizontally; Attack moves at
+               four times walking speed until it reaches the arena edge
+               (the patrol turn below ends the charge). */
+            float dx = boss_dist_to_main_x(game, enemy);
+            if (!enemy->behavior_state && fabsf(dx) > 0.5f && fabsf(dx) < 8.0f &&
+                game->x > enemy->min_x && game->x < enemy->max_x) {
                 enemy->direction = (dx >= 0.0f) ? 1.0f : -1.0f;
                 enemy->behavior_state = 1;
-                enemy->behavior_timer = 0.9f;
+                enemy->behavior_timer = 0.0f;
             }
-            if (enemy->behavior_state == 1) {
-                speed_mult = 2.3f;
-                enemy->behavior_timer -= dt;
-                if (enemy->behavior_timer <= 0.0f) enemy->behavior_state = 0;
-            }
+            if (enemy->behavior_state == 1) speed_mult = 4.0f;
         } else if (enemy_is_type(enemy, 9, "goat")) {
-            /* CPersGoat: BT_RUN charge at close range, throws at distance. */
-            enemy->behavior_state = 0;
-            float dx = game->x - enemy->x;
-            float dir = (dx >= 0.0f) ? 1.0f : -1.0f;
-            enemy->behavior_timer -= dt;
-            if (enemy->attack_timer <= 0.0f) {
-                if (fabsf(dx) < 5.0f && fabsf(game->y - enemy->y) < 3.0f) {
-                    if (fabsf(dx) > 0.5f && game->x > enemy->min_x && game->x < enemy->max_x)
-                        enemy->direction = dir;
-                    enemy->behavior_state = 1;
-                    speed_mult = 1.9f;
-                } else if (enemy->behavior_timer <= 0.0f &&
-                           fabsf(dx) < 20.0f && fabsf(game->y - enemy->y) < 9.0f) {
-                    float t = fabsf(dx) / 12.0f;
-                    float vy = ((game->y + 2.0f - (enemy->y + enemy->height)) / t) +
-                               0.5f * GRAVITY * t;
-                    if (vy < 6.0f) vy = 6.0f;
-                    if (vy > 16.0f) vy = 16.0f;
-                    if (spawn_projectile(game, SC_PROJECTILE_CABBAGE,
-                                     enemy->x, enemy->y + enemy->height,
-                                     dir * 12.0f, vy))
-                        game->sound_events |= SC_EVENT(CABBAGE);
-                    enemy->direction = dir;
-                    enemy->attack_timer = 0.5f;
-                    enemy->behavior_timer = 2.8f;
-                }
-            }
-        } else if (enemy_is_type(enemy, 15, "prof")) {
-            /* CPersProf: hovers, teleports across the arena and throws. */
-            float dx = game->x - enemy->x;
-            enemy->behavior_timer -= dt;
-            enemy->y = enemy->spawn_y + sinf(enemy->anim_time * 2.0f) * 0.8f;
-            if (enemy->behavior_timer <= 0.0f && fabsf(dx) < 15.0f &&
-                fabsf(game->y - enemy->y) < 9.0f) {
-                float mid = (enemy->min_x + enemy->max_x) * 0.5f;
-                enemy->x = (game->x < mid) ? enemy->max_x - 1.0f : enemy->min_x + 1.0f;
-                enemy->direction = (game->x >= enemy->x) ? 1.0f : -1.0f;
-                {
+            /* CPersGoat state machine:
+                 0 Walk patrol, 1 BT_RUN after the hero, 2 melee attack
+                 (goat_attack, 820 ms), 3 throw attack (goat_throw, 1025 ms).
+               throw_timer accumulates every tick; once it passes 3 s the
+               goat starts a throw attack (the cabbage is released 250 ms
+               before the animation ends, only during the boss fight). */
+            float dx = boss_dist_to_main_x(game, enemy);
+            float dist_x = fabsf(dx);
+            float dir = (game->x >= enemy->x) ? 1.0f : -1.0f;
+            enemy->throw_timer += dt;
+            if (enemy->behavior_state == 3) {
+                float prev = enemy->behavior_timer;
+                enemy->behavior_timer -= dt;
+                if (enemy->behavior_timer < 0.0f) {
+                    enemy->behavior_timer = 0.0f;
+                    enemy->behavior_state = 0; /* BT_WALK */
+                } else {
                     float pdx = game->x - enemy->x;
-                    float t = fabsf(pdx) / 14.0f;
-                    float vy = t > 0.01f ?
-                        ((game->y + 2.0f - (enemy->y + enemy->height)) / t) +
-                        0.5f * GRAVITY * t : 7.0f;
-                    if (vy < 6.0f) vy = 6.0f;
-                    if (vy > 16.0f) vy = 16.0f;
-                    if (spawn_projectile(game, SC_PROJECTILE_RETORT,
-                                     enemy->x, enemy->y + enemy->height,
-                                     enemy->direction * 14.0f, vy))
-                        game->sound_events |= SC_EVENT(RETORT);
+                    enemy->direction = (pdx >= 0.0f) ? 1.0f : -1.0f;
+                    if (prev > 0.25f && enemy->behavior_timer <= 0.25f &&
+                        enemy->engaged) {
+                        float t = fabsf(pdx) / 12.0f;
+                        float vy = t > 0.01f ?
+                            ((game->y + 2.0f - (enemy->y + enemy->height)) / t) +
+                            0.5f * GRAVITY * t : 7.0f;
+                        if (vy < 6.0f) vy = 6.0f;
+                        if (vy > 16.0f) vy = 16.0f;
+                        if (spawn_projectile(game, SC_PROJECTILE_CABBAGE,
+                                             enemy->x, enemy->y + enemy->height,
+                                             (pdx >= 0.0f ? 1.0f : -1.0f) * 12.0f, vy))
+                            game->sound_events |= SC_EVENT(CABBAGE);
+                    }
                 }
-                enemy->attack_timer = 0.4f;
-                enemy->behavior_timer = 3.5f;
-            } else if (enemy->attack_timer <= 0.0f) {
-                speed_mult = 0.7f;
+                continue; /* rooted while throwing */
             }
+            if (enemy->behavior_state == 2) {
+                /* CPersGoat.Attack (melee): root in place with a tiny
+                   forward lunge during the first 30% of the 820 ms clip:
+                   move = dir * fspeed * speed * 2*u*(1-u), u=f/0.3. */
+                enemy->behavior_timer -= dt;
+                if (enemy->behavior_timer < 0.0f) {
+                    enemy->behavior_timer = 0.0f;
+                    enemy->behavior_state = 0; /* BT_WALK */
+                } else {
+                    float progress = 1.0f - enemy->behavior_timer / 0.82f;
+                    float u = progress <= 0.3f ? progress / 0.3f : 1.0f;
+                    /* fspeed 0.15 at the original 33 ms tick = 4.545 u/s. */
+                    float lunge = 9.09f * u * (1.0f - u);
+                    float nx = enemy->x + enemy->direction * lunge * dt;
+                    if (nx < enemy->min_x || nx > enemy->max_x) {
+                        enemy->direction = nx < enemy->min_x ? 1.0f : -1.0f;
+                        enemy->behavior_state = 0;
+                    } else {
+                        enemy->x = nx;
+                    }
+                }
+                continue; /* rooted while attacking */
+            }
+            if (enemy->hurt_timer <= 0.0f && hero_punishable(game)) {
+                if (dist_x < 3.0f) {
+                    /* attack_radius = 3; only inside the arena bounds. */
+                    if (game->x > enemy->min_x && game->x < enemy->max_x) {
+                        enemy->direction = (dx >= 0.0f) ? 1.0f : -1.0f;
+                        enemy->behavior_state = 2;
+                        enemy->behavior_timer = 0.82f; /* goat_attack: 20*41 ms */
+                        continue;
+                    }
+                } else if (dist_x < 20.0f && enemy->behavior_state != 1 &&
+                           enemy->throw_timer <= 3.0f) {
+                    enemy->direction = dir;
+                    enemy->behavior_state = 1;
+                    speed_mult = 3.0f; /* CPersGoat.Run: 3 * fspeed */
+                } else if (enemy->throw_timer > 3.0f) {
+                    enemy->throw_timer -= 3.0f;
+                    enemy->direction = dir;
+                    enemy->behavior_state = 3;
+                    enemy->behavior_timer = 1.025f; /* goat_throw: 25*41 ms */
+                    continue;
+                }
+            }
+            if (enemy->behavior_state == 1) speed_mult = 3.0f;
+        } else if (enemy_is_type(enemy, 15, "prof")) {
+            /* CPersProf: only active during the boss fight.  He never
+               teleports: he hovers (Stand), flies (Walk) toward a target
+               point 5..8.75 units above the hero with the original smoothed
+               velocity, attacks from the air (prof_attack, 2000 ms), throws
+               a retort when 200 ms remain, and resumes flying. */
+            if (!enemy->engaged) continue;
+            if (enemy->behavior_state == 0) {
+                /* BT_STAND: hover bob, then start flying. */
+                enemy->y += 6.0f * sinf(enemy->behavior_timer * 4.0f) * dt;
+                enemy->behavior_timer -= dt;
+                if (enemy->behavior_timer <= 0.0f) {
+                    enemy->behavior_state = 1; /* BT_WALK */
+                    enemy->behavior_timer = 0.0f;
+                    enemy->move_x = enemy->move_y = 0.0f;
+                }
+            } else if (enemy->behavior_state == 1) {
+                float dx = enemy->target_x - enemy->x;
+                float dy = enemy->target_y - enemy->y;
+                float dist = sqrtf(dx * dx + dy * dy);
+                if (dist < 1.0f) {
+                    enemy->move_x = enemy->move_y = 0.0f;
+                    if (!game->game_over) {
+                        if (enemy->hurt_timer <= 0.0f && hero_punishable(game)) {
+                            enemy->behavior_state = 2; /* BT_ATTACK */
+                            enemy->behavior_timer = 2.0f; /* prof_attack: 20*100 ms */
+                        }
+                        /* Pick the next point near the hero (original:
+                           hero.x + 3*(1 - rand(100)/50),
+                           hero.y + 5 + rand(16)/4). */
+                        enemy->target_x = game->x + 3.0f * (1.0f - 2.0f *
+                                            fly_next_rand(enemy));
+                        enemy->target_y = game->y + 5.0f + 3.75f *
+                                            fly_next_rand(enemy);
+                    }
+                    if (enemy->behavior_state == 2) continue;
+                } else {
+                    float nx = dx / dist, ny = dy / dist;
+                    /* CMonster.Walk: move = (move + dir*(fspeed+dist/40)*
+                       physics_speed*0.1)*0.9 each 60 Hz frame.  Steady-state
+                       speed is 27.27*(0.18+dist/40) u/s; 0.9 retention per
+                       1/60 s corresponds to exp(-6.32*dt). */
+                    float speed = 27.27f * (0.18f + dist / 40.0f);
+                    float want_x = nx * speed;
+                    float want_y = ny * speed;
+                    float k = 1.0f - expf(-6.32f * dt);
+                    enemy->move_x += (want_x - enemy->move_x) * k;
+                    enemy->move_y += (want_y - enemy->move_y) * k;
+                    enemy->x += enemy->move_x * dt;
+                    enemy->y += enemy->move_y * dt;
+                    enemy->direction = enemy->move_x >= 0.0f ? 1.0f : -1.0f;
+                }
+            } else if (enemy->behavior_state == 2) {
+                /* CPersProf.Attack: hold position with the same vertical
+                   bob, aim at the hero (y clamped to +-0.8) and release a
+                   retort bullet (type 4, subtype 2, power 34, 0.1*3 units
+                   per 60 Hz frame = 18 u/s) when 200 ms remain. */
+                float prev = enemy->behavior_timer;
+                enemy->behavior_timer -= dt;
+                if (enemy->behavior_timer < 0.0f) {
+                    enemy->behavior_timer = 0.0f;
+                    enemy->behavior_state = 1; /* BT_WALK */
+                    enemy->move_x = enemy->move_y = 0.0f;
+                } else {
+                    float pdx = game->x - enemy->x;
+                    float pdy = game->y - enemy->y;
+                    float plen = sqrtf(pdx * pdx + pdy * pdy);
+                    float ax = 0.0f, ay = -1.0f;
+                    if (plen > 0.0001f) { ax = pdx / plen; ay = pdy / plen; }
+                    if (ay > 0.8f || ay < -0.8f) {
+                        float sx = ax > 0.0f ? 1.0f : (ax < 0.0f ? -1.0f : 0.0f);
+                        ax = sx * sqrtf(1.0f - 0.8f * 0.8f);
+                        ay = ay > 0.0f ? 0.8f : -0.8f;
+                        plen = sqrtf(ax * ax + ay * ay);
+                        if (plen > 0.0001f) { ax /= plen; ay /= plen; }
+                    }
+                    enemy->y += 6.0f * sinf(enemy->behavior_timer * 4.0f) * dt;
+                    if (prev > 0.2f && enemy->behavior_timer <= 0.2f) {
+                        if (spawn_projectile(game, SC_PROJECTILE_RETORT,
+                                             enemy->x, enemy->y + enemy->height,
+                                             ax * 18.0f, ay * 18.0f))
+                            game->sound_events |= SC_EVENT(RETORT);
+                    }
+                    enemy->direction = (pdx >= 0.0f) ? 1.0f : -1.0f;
+                }
+            }
+            continue;
         }
-
         float span = enemy->max_x - enemy->min_x;
         if (span < 0.01f) continue;
         /* On a tiny ledge allow at least 0.35 s to cross. Test a move
@@ -1390,6 +1542,8 @@ static void check_enemy_contact(SCGame *game, float prev_feet_y)
         int overlaps;
         if (!enemy->alive) continue;
         if (enemy->underground) continue;
+        /* CPersGoat.CheckAtaka extends bound_rect.y0 upward by 2. */
+        if (enemy_is_type(enemy, 9, "goat")) top += 2.0f;
         float bottom = enemy->y;
         if (bottom < enemy->spawn_y && enemy_is_type(enemy, 1, "mole")) {
             bottom = enemy->spawn_y;
@@ -1472,7 +1626,16 @@ static void check_enemy_contact(SCGame *game, float prev_feet_y)
             game->support_object = -1;
             continue;
         }
-        if (enemy->invuln_timer > 0 && enemy_is_type(enemy, 7, "boss_pig")) continue;
+        /* Boss contact damage follows the original CPers* classes:
+           pig hurts only during its charge, goat's CheckAtaka hurts on
+           contact unless physpunishtimer is active, and the Professor's
+           CheckAtaka does not touch the hero at all (only his retorts). */
+        if (enemy->kind == SC_ENEMY_BOSS) {
+            if (enemy->invuln_timer > 0.0f) continue;
+            if (enemy_is_type(enemy, 15, "prof")) continue;
+            if (enemy_is_type(enemy, 7, "boss_pig") &&
+                enemy->behavior_state != 1) continue;
+        }
         if (enemy->attack_timer <= 0.0f &&
             (enemy_is_type(enemy, 2, "dog") ||
              enemy_is_type(enemy, 0, "snail") ||
@@ -1643,8 +1806,9 @@ static void update_projectiles(SCGame *game, const SCLevel *level, float dt)
         }
         if (p->kind == SC_PROJECTILE_EGG) {
             /* Weapons.PhysicsBullets type EGG_BULLID: 0.24 units/frame
-               horizontal, dir.y -= 0.01*physics_speed per frame. */
-            p->vy -= 0.303f * dt;
+               horizontal, dir.y -= 0.01*physics_speed per frame (~18.18
+               units/s^2 at 60 Hz). */
+            p->vy -= 18.18f * dt;
             p->x += p->vx * dt;
             p->y += p->vy * dt;
             if (projectile_hits_solid(game, level, p->x, p->y) ||
@@ -1662,8 +1826,11 @@ static void update_projectiles(SCGame *game, const SCLevel *level, float dt)
             }
             continue;
         }
-        /* harmful throw */
-        p->vy -= (p->kind == SC_PROJECTILE_STONE ? 12.0f : GRAVITY) * dt;
+        /* harmful throw: goat cabbage type 1 (0.02*physics_speed per
+           frame = 36.36 u/s^2), professor retort type 4 (0.01 -> 18.18
+           u/s^2); the mole stone keeps its existing tuning. */
+        p->vy -= (p->kind == SC_PROJECTILE_STONE ? 12.0f :
+                  p->kind == SC_PROJECTILE_RETORT ? 18.18f : GRAVITY) * dt;
         p->x += p->vx * dt;
         p->y += p->vy * dt;
         if (projectile_hits_solid(game, level, p->x, p->y) ||
@@ -1673,7 +1840,9 @@ static void update_projectiles(SCGame *game, const SCLevel *level, float dt)
         }
         if (fabsf(game->x - p->x) < 1.0f &&
             game->y < p->y + 0.8f && game->y + SC_PLAYER_HEIGHT > p->y - 0.8f) {
-            punish_hero(game, 25);
+            /* Weapons.AddBullet: power 34 for every monster bullet
+               (frog, cabbage, egg, mole stone, professor retort). */
+            punish_hero(game, 34);
             p->active = 0;
         }
     }
@@ -2641,23 +2810,27 @@ void sc_game_reset(SCGame *game)
             enemy->behavior_state = 0;
             enemy->attack_timer = 0.0f;
             enemy->behavior_timer = 0.0f;
+            enemy->target_x = enemy->spawn_x;
+            enemy->target_y = enemy->spawn_y;
+            enemy->move_x = enemy->move_y = 0.0f;
+            enemy->throw_timer = 0.0f;
+            enemy->engaged = 0;
             enemy->underground = 0;
             enemy->flytime = 0.0f;
+            enemy->fly_seed = (unsigned int)i * 2654435761u +
+                              (unsigned int)enemy->object_index * 97u + 12345u;
             if (!strcmp(enemy->name, "mole")) {
                 enemy->behavior_timer = 2.0f; /* shorter first cycle */
                 enemy->surface_time = 0.0f;
                 enemy->y -= enemy->height;
             } else if (!strcmp(enemy->name, "frog")) enemy->behavior_timer = 0.8f;
-            else if (!strcmp(enemy->name, "goat")) enemy->behavior_timer = 2.5f;
-            else if (!strcmp(enemy->name, "prof")) enemy->behavior_timer = 3.0f;
+            else if (!strcmp(enemy->name, "prof")) enemy->behavior_timer = 0.7f;
             else if (enemy->kind == SC_ENEMY_FLYING) {
                 /* Restore the same initial patrol state as spawn_enemies:
                    birds/wasps/bird2 walk (BT_WALK/BT_STAND), bats perch. */
                 enemy->direction = 1.0f;
                 enemy->fly_tx = enemy->fly_ty = 0.0f;
                 enemy->fly_dist = 0.0f;
-                enemy->fly_seed = (unsigned int)i * 2654435761u +
-                                  (unsigned int)enemy->object_index * 97u + 12345u;
                 if (!strcmp(enemy->name, "wasp")) enemy->behavior_timer = 1.0f;
                 else if (!strcmp(enemy->name, "bird2")) enemy->behavior_timer = 0.4f;
             }

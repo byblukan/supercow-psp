@@ -25,8 +25,32 @@ static inline SCEnemyPose sc_enemy_pose(const SCGameEnemy *e)
             return (SCEnemyPose){SC_ANIM_JUMP, 1 - (e->behavior_timer - SC_MOLE_DIVE) / 0.75f};
         return (SCEnemyPose){SC_ANIM_STAND, age - SC_MOLE_RISE};
     }
+    if (!strcmp(name, "prof")) {
+        if (e->behavior_state == 2) {
+            float f = 1.0f - e->behavior_timer / 2.0f;
+            if (f < 0.0f) f = 0.0f;
+            if (f > 1.0f) f = 1.0f;
+            return (SCEnemyPose){SC_ANIM_JUMP, f};
+        }
+        return (SCEnemyPose){SC_ANIM_STAND, e->anim_time};
+    }
+    if (!strcmp(name, "goat")) {
+        if (e->behavior_state == 2 || e->behavior_state == 3) {
+            float duration = e->behavior_state == 3 ? 1.025f : 0.82f;
+            float f = 1.0f - e->behavior_timer / duration;
+            if (f < 0.0f) f = 0.0f;
+            if (f > 1.0f) f = 1.0f;
+            /* state 2 melee -> SC_ANIM_FALL slot (goat_attack clip),
+               state 3 throw -> SC_ANIM_JUMP slot (goat_throw clip). */
+            return (SCEnemyPose){e->behavior_state == 3 ?
+                                 SC_ANIM_JUMP : SC_ANIM_FALL, f};
+        }
+        if (e->behavior_state == 1)
+            return (SCEnemyPose){SC_ANIM_WALK, e->anim_time};
+        return (SCEnemyPose){SC_ANIM_STAND, e->anim_time};
+    }
     if (e->attack_timer > 0) {
-        float duration = !strcmp(name, "goat") ? 0.5f : !strcmp(name, "prof") ? 0.4f : 0.6f;
+        float duration = 0.6f;
         return (SCEnemyPose){SC_ANIM_JUMP, 1 - e->attack_timer / duration};
     }
     if (e->behavior_state == 1) {
@@ -38,12 +62,15 @@ static inline SCEnemyPose sc_enemy_pose(const SCGameEnemy *e)
             if (f > 1.0f) f = 1.0f;
             return (SCEnemyPose){SC_ANIM_JUMP, f};
         }
-        if (!strcmp(name, "boss_pig"))
-            return (SCEnemyPose){SC_ANIM_JUMP, 1 - e->behavior_timer / 0.9f};
+        if (!strcmp(name, "boss_pig")) {
+            float f = 1.0f - e->behavior_timer / 1.2f;
+            if (f < 0.0f) f = 0.0f;
+            if (f > 1.0f) f = 1.0f;
+            return (SCEnemyPose){SC_ANIM_JUMP, f};
+        }
     }
     if ((!strcmp(name, "snail") && e->direction < 0) ||
-        (!strcmp(name, "dog") && e->max_x <= e->min_x) ||
-        (!strcmp(name, "goat") && e->behavior_state == 1))
+        (!strcmp(name, "dog") && e->max_x <= e->min_x))
         return (SCEnemyPose){SC_ANIM_WALK, e->anim_time};
     return (SCEnemyPose){SC_ANIM_STAND, e->anim_time};
 }

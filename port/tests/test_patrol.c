@@ -31,7 +31,11 @@ int main(int argc, char **argv)
                 hi = fmaxf(hi, e->x);
             }
             int burrow = !strcmp(e->name, "mole");
-            if (turns > 10 || (burrow ? hi != lo : hi - lo < 0.2f)) {
+            /* CPersProf is frozen until the boss fight triggers, so with
+               the hero far away he must stay put instead of patrolling. */
+            int dormant = !strcmp(e->name, "prof");
+            if (turns > 10 ||
+                (dormant ? hi != lo : (burrow ? hi != lo : hi - lo < 0.2f))) {
                 fprintf(stderr, "%s #%d %s turns=%d travel=%.2f\n",
                         argv[l], i, e->name, turns, hi - lo);
                 failures++;

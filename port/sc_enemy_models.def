@@ -14,5 +14,6 @@ SC_MODEL(hedgehog, hedgehog, hedgehog, none, none, none)
 SC_MODEL(bug, bug, bug_run, none, bug_attack, none)
 SC_MODEL(flycatcher, flycatcher, flycatcher_pause, none, flycatcher_attack, none)
 SC_MODEL(boss_pig, boss_pig, pig_run, none, pig_attack, none)
-SC_MODEL(goat, goat, goat_walk, goat_run, goat_throw, none)
+/* goat_attack occupies the fall slot: melee attack pose. */
+SC_MODEL(goat, goat, goat_walk, goat_run, goat_throw, goat_attack)
 SC_MODEL(prof, prof, prof_walk, none, prof_attack, none)

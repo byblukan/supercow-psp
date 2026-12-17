@@ -66,6 +66,11 @@ typedef struct {
     unsigned int fly_seed;      /* deterministic wasp target RNG */
     /* Index into the fixed enemy type table (renderer lookup cache). */
     int type_id;
+    /* Boss state machines (CPersPig / CPersGoat / CPersProf). */
+    float target_x, target_y;   /* CPersProf flight target */
+    float move_x, move_y;       /* CPersProf smoothed velocity (units/s) */
+    float throw_timer;          /* CPersGoat throw charge timer (s) */
+    int   engaged;              /* hero entered the boss encounter trigger */
 } SCGameEnemy;
 
 /* Thrown boss projectiles (goat/prof) and falling fruit-tree bonuses. */

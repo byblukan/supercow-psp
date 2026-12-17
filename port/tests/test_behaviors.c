@@ -299,7 +299,7 @@ static void test_mole_burrows(void)
                 if (p->life <= DT) ++shots;
             }
         }
-        assert(shots == 1 && game.health == hp - 25);
+        assert(shots == 1 && game.health == hp - 34);
     }
     sc_game_free(&game);
     printf("mole burrows OK\n");
@@ -346,9 +346,9 @@ static void test_pig_split(void)
     printf("pig split OK\n");
 }
 
-static void test_goat_throws_and_prof_teleports(void)
+static void test_goat_throws_and_prof_flight(void)
 {
-    /* goat: projectile spawns and can hit the hero */
+    /* goat: projectile spawns after the 3 s throw timer and can hit */
     {
         SCLevel level; SCLevelObject objects[2]; SCGame game;
         int i, threw = 0;
@@ -366,45 +366,128 @@ static void test_goat_throws_and_prof_teleports(void)
         assert(game.sound_events & SC_EVENT(CABBAGE));
         assert(sc_game_projectile(&game, 0));
         assert(sc_game_projectile(&game, 0)->kind == SC_PROJECTILE_CABBAGE);
-        /* keep standing in the line of fire a short while */
-        game.health = SC_PLAYER_MAX_HEALTH;
-        for (i = 0; i < 240; i++) {
-            int hp = game.health;
-            sc_game_update(&game, &level, DT, 0, 0, 0, 0);
-            if (game.health < hp) break;
-            game.x = sc_game_enemy(&game, 0)->x + 12.0f;
-            game.y = 4.0f; game.vy = 0.0f; game.on_ground = 1;
+        sc_game_free(&game);
+    }
+    /* boss bullets deal the original AddBullet power 34 */
+    {
+        static const int kinds[2] = {
+            SC_PROJECTILE_CABBAGE, SC_PROJECTILE_RETORT
+        };
+        SCLevel level; SCLevelObject objects[1]; SCGame game;
+        int k, i;
+        build_base(&level, objects, 1);
+        assert(sc_game_init(&game, &level) == 0);
+        game.x = 20.0f; game.y = 4.0f; game.vx = 0.0f; game.vy = 0.0f;
+        game.on_ground = 1;
+        for (k = 0; k < 2; k++) {
+            SCProjectile *p = &game.projectiles[0];
+            game.health = SC_PLAYER_MAX_HEALTH;
+            game.hurt_timer = 0.0f; game.shield_timer = 0.0f;
+            *p = (SCProjectile){.active = 1, .kind = kinds[k],
+                                .x = 20.0f, .y = 5.0f};
+            for (i = 0; i < 4 && p->active; i++)
+                sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+            assert(!p->active);
+            assert(game.health == SC_PLAYER_MAX_HEALTH - 34);
         }
         sc_game_free(&game);
     }
-    /* prof: teleports across the arena and throws */
+    /* prof: dormant until the hero enters the boss trigger (frozen at
+       spawn, no flight before the boss fight starts). */
     {
         SCLevel level; SCLevelObject objects[2]; SCGame game;
-        int i, teleported = 0;
-        float prev_x;
+        const SCGameEnemy *e;
+        int i;
+        build_base(&level, objects, 2);
+        set_obj(&objects[1], "prof", 58.0f, 10.0f, 62.0f, 4.0f);
+        assert(sc_game_init(&game, &level) == 0);
+        settle(&game, &level);
+        e = sc_game_enemy(&game, 0);
+        assert(!e->engaged);
+        for (i = 0; i < 120; i++)
+            sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+        e = sc_game_enemy(&game, 0);
+        assert(!e->engaged);
+        assert(e->x == e->spawn_x && e->y == e->spawn_y);
+        sc_game_free(&game);
+    }
+    /* prof: no contact damage (CPersProf.CheckAtaka only tracks timers;
+       damage comes from retorts). */
+    {
+        SCLevel level; SCLevelObject objects[2]; SCGame game;
+        const SCGameEnemy *e;
+        int i;
         build_base(&level, objects, 2);
         set_obj(&objects[1], "prof", -2.0f, 10.0f, 2.0f, 4.0f);
         assert(sc_game_init(&game, &level) == 0);
-        settle(&game, &level);
-        game.x = sc_game_enemy(&game, 0)->x + 10.0f;
-        game.y = 4.0f; game.vx = 0.0f; game.vy = 0.0f; game.on_ground = 1;
-        prev_x = sc_game_enemy(&game, 0)->x;
-        for (i = 0; i < 900; i++) {
-            float x;
-            game.health = SC_PLAYER_MAX_HEALTH;
-            game.hurt_timer = 0.0f;
+        game.x = 0.0f; game.y = 4.0f; game.vx = 0.0f; game.vy = 0.0f;
+        game.on_ground = 1; game.health = SC_PLAYER_MAX_HEALTH;
+        game.hurt_timer = 0.0f;
+        for (i = 0; i < 10; i++) {
+            game.x = 0.0f; game.y = 4.0f; game.vx = 0.0f; game.vy = 0.0f;
+            game.on_ground = 1; game.hurt_timer = 0.0f;
             sc_game_update(&game, &level, DT, 0, 0, 0, 0);
-            x = sc_game_enemy(&game, 0)->x;
-            if (fabsf(x - prev_x) > 8.0f) { teleported = 1; break; }
-            prev_x = x;
         }
-        assert(teleported);
-        assert(game.sound_events & SC_EVENT(RETORT));
-        assert(sc_game_projectile(&game, 0));
-        assert(sc_game_projectile(&game, 0)->kind == SC_PROJECTILE_RETORT);
+        e = sc_game_enemy(&game, 0);
+        assert(e->alive && game.health == SC_PLAYER_MAX_HEALTH);
         sc_game_free(&game);
     }
-    printf("goat throws / prof teleports OK\n");
+    /* prof: hovers, then flies smoothly above the hero, attacks for 2 s
+       and throws a retort (never teleports across the arena). */
+    {
+        SCLevel level; SCLevelObject objects[2]; SCGame game;
+        const SCGameEnemy *e;
+        int i, flew = 0, approached = 0, attacked = 0, high_attack = 0;
+        int threw = 0;
+        float max_step = 0.0f;
+        build_base(&level, objects, 2);
+        set_obj(&objects[1], "prof", 28.0f, 10.0f, 32.0f, 4.0f);
+        assert(sc_game_init(&game, &level) == 0);
+        settle(&game, &level);
+        e = sc_game_enemy(&game, 0);
+        assert(!e->engaged);
+        game.x = 40.0f; game.y = 4.0f; game.vx = 0.0f; game.vy = 0.0f;
+        game.on_ground = 1; game.health = SC_PLAYER_MAX_HEALTH;
+        game.hurt_timer = 0.0f;
+        for (i = 0; i < 1800; i++) {
+            float prev_x = e->x, prev_y = e->y;
+            float step;
+            int pi, pn;
+            game.x = 40.0f; game.y = 4.0f; game.vx = 0.0f; game.vy = 0.0f;
+            game.on_ground = 1; game.health = SC_PLAYER_MAX_HEALTH;
+            game.hurt_timer = 0.0f;
+            sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+            e = sc_game_enemy(&game, 0);
+            step = sqrtf((e->x - prev_x) * (e->x - prev_x) +
+                         (e->y - prev_y) * (e->y - prev_y));
+            if (step > max_step) max_step = step;
+            assert(step < 2.0f);       /* continuous flight, no teleport */
+            if (e->y > e->spawn_y + 2.0f) flew = 1;
+            if (e->x > e->spawn_x + 2.0f) approached = 1;
+            if (e->behavior_state == 2) {
+                attacked = 1;
+                /* CPersProf: the first attack happens near the spawn
+                   point, later ones from 5..8.75 units above the hero. */
+                if (flew && e->y > game.y + 3.0f && e->y < game.y + 16.0f)
+                    high_attack = 1;
+            }
+            pn = sc_game_projectile_count(&game);
+            for (pi = 0; pi < pn; pi++) {
+                const SCProjectile *p = sc_game_projectile(&game, pi);
+                if (p->kind == SC_PROJECTILE_RETORT && p->life <= DT * 1.5f) {
+                    float v = sqrtf(p->vx * p->vx + p->vy * p->vy);
+                    assert(fabsf(v - 18.0f) < 0.1f);
+                    assert(game.sound_events & SC_EVENT(RETORT));
+                    threw = 1;
+                }
+            }
+            if (flew && approached && high_attack && threw) break;
+        }
+        assert(max_step > 0.02f);  /* really flies */
+        assert(flew && approached && attacked && high_attack && threw);
+        sc_game_free(&game);
+    }
+    printf("goat throws / prof flies and throws OK\n");
 }
 
 static void test_spider_thread(void)
@@ -704,7 +787,7 @@ int main(void)
     test_flying_bounds();
     test_mole_burrows();
     test_pig_split();
-    test_goat_throws_and_prof_teleports();
+    test_goat_throws_and_prof_flight();
     test_spider_thread();
     test_cloud_lightning();
     test_fruit_shake("apple-tree", 0);
@@ -714,6 +797,6 @@ int main(void)
     test_jump_and_swing();
     test_liana_and_ice();
     test_bonus_level();
-    printf("PASS: BUILD56 behaviours (frog/bird/mole/pig/goat/prof/spider/cloud/fruit/liana/ice/bonus)\n");
+    printf("PASS: behaviours (frog/bird/mole/pig/goat/prof/spider/cloud/fruit/liana/ice/bonus)\n");
     return 0;
 }

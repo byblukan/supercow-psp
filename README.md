@@ -38,9 +38,9 @@
 export PSPDEV="$HOME/pspdev"
 export PATH="$PSPDEV/bin:$PATH"
 
-BUILD_NUM=124 ./rebuild.sh --test    # сборка + хостовые тесты
+BUILD_NUM=125 ./rebuild.sh --test    # сборка + хостовые тесты
 # или просто:
-BUILD_NUM=124 ./rebuild.sh
+BUILD_NUM=125 ./rebuild.sh
 ```
 
 Сборка занимает несколько минут: `tools/build_dist.py` компилирует `port/` в
@@ -58,7 +58,7 @@ PSP (или откройте `EBOOT.PBP` в PPSSPP). Для заливки на 
 - `SUPERCOW_XBOX_CONTENT` — путь к `Content` Xbox 360 (по умолчанию ищется
   `ref-xbox360/*/Content`).
 - `SC_PROFILE=1` / `DEBUG=1` — собрать с фазовым профайлером (`port/sc_prof.c`).
-- `BUILD_NUM` — номер сборки в логах (по умолчанию `124`).
+- `BUILD_NUM` — номер сборки в логах (по умолчанию `125`).
 
 ## Что собирается из чего
 
