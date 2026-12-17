@@ -1,0 +1,36 @@
+# Original game files and extracted/converted assets - never commit
+/original-game/
+/game-data/
+/ref-xbox360/
+/extracted/
+/downloads/
+/assets-psp/
+/dist/
+/hw-logs/
+/screenshots/
+/ppsspp-profile*/
+*.AppImage
+*.rar
+*.zip
+*.7z
+*.exe
+
+# Build artifacts
+/port/*.o
+/port/*.d
+/port/*.elf
+/port/*.prx
+/port/EBOOT.PBP
+/port/PARAM.SFO
+/port/sc_tips_data.h
+/port/xmb/
+/port/shot_live.*
+/port/supercow_*.log
+/tools/__pycache__/
+/tools/lzx/xnb_lzx
+/tools/lzx/*.o
+/tools/lzx/mspack/*.o
+*.log
+
+# Package build staging directories
+.supercow-*

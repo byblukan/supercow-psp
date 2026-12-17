@@ -1,0 +1,18 @@
+/* Enemy name, character manifest, locomotion/idle, alternate loop, action, fall.
+   Also read by tools/build_enemies.py. */
+SC_MODEL(mole, mole, mole_look, mole_void, mole_attack, mole_fall)
+SC_MODEL(snail, snail, snail_right, snail_left, snail_attack, none)
+SC_MODEL(dog, dog, dog_run, dog_pausa, dog_atack, none)
+SC_MODEL(bird, bird, bird_run, none, bird_attack, none)
+SC_MODEL(bird2, bird2, bird_run, none, bird_attack, none)
+SC_MODEL(frog, frog, frog_ik, none, frog_jump, none)
+SC_MODEL(bat, bat, bat_run, none, none, none)
+SC_MODEL(wasp, wasp, wasp_run, none, none, none)
+SC_MODEL(spider, spider, spider_run, none, none, none)
+SC_MODEL(spider2, spider, spider_run, none, none, none)
+SC_MODEL(hedgehog, hedgehog, hedgehog, none, none, none)
+SC_MODEL(bug, bug, bug_run, none, bug_attack, none)
+SC_MODEL(flycatcher, flycatcher, flycatcher_pause, none, flycatcher_attack, none)
+SC_MODEL(boss_pig, boss_pig, pig_run, none, pig_attack, none)
+SC_MODEL(goat, goat, goat_walk, goat_run, goat_throw, none)
+SC_MODEL(prof, prof, prof_walk, none, prof_attack, none)
