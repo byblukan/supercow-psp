@@ -27,6 +27,7 @@
 /port/shot_live.*
 /port/supercow_*.log
 /tools/__pycache__/
+/tools/.cache/
 /tools/lzx/xnb_lzx
 /tools/lzx/*.o
 /tools/lzx/mspack/*.o
