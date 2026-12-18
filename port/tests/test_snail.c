@@ -168,15 +168,15 @@ static void test_death_respawn(void)
     SCLevel level;
     SCLevelObject objects[3];
     SCGame game;
-    int hit;
+    int hit, i;
 
     build_level(&level, objects);
     assert(sc_game_init(&game, &level) == 0);
 
     /* Four hits with the grace period expired kill the hero.  The original
-     * (RestartAfterLoseLife) respawns at the checkpoint with a full heal and
-     * keeps the level state: dead monsters stay dead, alive ones keep
-     * patrolling where they are. */
+     * (BT_DEATH 2 s, then RestartAfterLoseLife) respawns at the checkpoint
+     * with a full heal and keeps the level state: dead monsters stay dead,
+     * alive ones keep patrolling where they are. */
     for (hit = 0; hit < 4; hit++) {
         game.hurt_timer = 0.0f;
         game.x = sc_game_enemy(&game, 0)->x + 2.0f;
@@ -187,6 +187,11 @@ static void test_death_respawn(void)
         if (hit < 3)
             assert(game.health == SC_PLAYER_MAX_HEALTH - 25 * (hit + 1));
     }
+    assert(game.health == 0 && game.death_timer > 1.9f);
+    assert(game.life_event & SC_LIFE_EVENT_DEATH);
+    for (i = 0; i < 130 && game.death_timer > 0.0f; i++)
+        sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+    assert(game.life_event & SC_LIFE_EVENT_RESPAWN);
     assert(game.health == SC_PLAYER_MAX_HEALTH);
     assert(game.x == game.spawn_x && game.y == game.spawn_y);
     assert(game.deaths == 1 && game.lives == 2);

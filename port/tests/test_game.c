@@ -281,6 +281,10 @@ int main(void)
     hazard_level.object_count = 2;
     assert(sc_game_init(&hazard_game, &hazard_level) == 0);
     sc_game_update(&hazard_game, &hazard_level, 1.0f / 60.0f, 0, 0, 0, 0);
+    assert(hazard_game.death_timer > 1.9f);
+    assert(hazard_game.life_event & SC_LIFE_EVENT_DEATH);
+    for (i = 0; i < 130 && hazard_game.death_timer > 0.0f; i++)
+        sc_game_update(&hazard_game, &hazard_level, 1.0f / 60.0f, 0, 0, 0, 0);
     assert(hazard_game.x == hazard_game.spawn_x && hazard_game.y == hazard_game.spawn_y);
     sc_game_free(&hazard_game);
 
@@ -307,12 +311,17 @@ int main(void)
     checkpoint_game.x = 100.0f;
     checkpoint_game.y = -200.0f;
     sc_game_update(&checkpoint_game, &checkpoint_level, 1.0f / 60.0f, 0, 0, 0, 0);
+    assert(checkpoint_game.death_timer > 1.9f);
+    assert(checkpoint_game.life_event & SC_LIFE_EVENT_DEATH);
+    for (i = 0; i < 130 && checkpoint_game.death_timer > 0.0f; i++)
+        sc_game_update(&checkpoint_game, &checkpoint_level, 1.0f / 60.0f, 0, 0, 0, 0);
     assert(checkpoint_game.x == 8.0f && checkpoint_game.y == 8.0f);
     assert(checkpoint_game.coins == 5 && checkpoint_game.deaths == 1);
     /* A full restart (InitGame semantics) returns to the level start. */
     sc_game_reset(&checkpoint_game);
     assert(checkpoint_game.x == 3.0f && checkpoint_game.y == 8.0f);
     assert(checkpoint_game.coins == 0 && checkpoint_game.deaths == 0);
+    assert(checkpoint_game.death_timer == 0.0f && checkpoint_game.life_event == 0);
     sc_game_free(&checkpoint_game);
 
     memset(&wall_level, 0, sizeof(wall_level));

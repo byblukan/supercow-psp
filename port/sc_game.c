@@ -18,6 +18,8 @@ static void burst(SCGame *g, float x, float y, unsigned rgb)
 #define GRAVITY           36.0f
 #define JUMP_SPEED        24.0f
 #define PLAYER_DEATH_Y   (-120.0f)
+#define PLAYER_DEATH_TIME 2.0f      /* CMainHero BT_DEATH/BT_DEATHFALL: 2000 ms */
+#define PLAYER_RESTART_GRACE 3.0f   /* startharmlesstimer after RestartAfterLoseLife */
 
 /*
  * Gameplay constants measured against the decompiled original
@@ -1493,23 +1495,28 @@ static void update_enemies(SCGame *game, const SCLevel *level, float dt)
     }
 }
 
-static void hero_die(SCGame *game)
+static void finish_death(SCGame *game)
 {
-    /* CMainHero BT_DEATH / BT_DEATHFALL -> SuperCowGame.RestartAfterLoseLife:
-     * lose a life, respawn at the checkpoint with a full heal and 3 s of
-     * harmlessness; the level state (coins, dead monsters) is preserved. */
-    game->combo = game->jump_pickups = 0;
-    game->praise_time = 0;
-    if (game->lives > 1) {
-        game->lives--;
-    } else {
-        /* Last life spent: flag it for the screen layer (Game Over screen),
-           the arcade wrap keeps scripted simulations running as before. */
+    int over = game->lives <= 1;
+    game->death_timer = 0.0f;
+    game->deaths++;
+    if (over) {
+        /* Last life spent: SuperCowGame.GameOver() opens the Game Over
+         * screen and resets the profile lives.  The port still restores
+         * the simulation state as an arcade wrap so headless scripted
+         * runs can continue after flagging game_over for the UI. */
         game->lives = SC_INITIAL_LIVES;
         game->game_over = 1;
+        game->life_event |= SC_LIFE_EVENT_GAMEOVER;
+    } else {
+        game->lives--;
+        game->life_event |= SC_LIFE_EVENT_RESPAWN;
     }
-    game->deaths++;
-    game->sound_events |= SC_EVENT(HURT);
+    /* SuperCowGame.RestartAfterLoseLife: hero.Refresh + safeposition,
+     * full health, 3 s startharmlesstimer, projectiles cleared;
+     * collected items and dead monsters are kept. */
+    game->combo = game->jump_pickups = game->landed_combo = 0;
+    game->praise_time = 0.0f;
     game->x = game->spawn_x;
     game->y = game->spawn_y;
     game->vx = 0.0f;
@@ -1517,25 +1524,46 @@ static void hero_die(SCGame *game)
     game->facing = 1;
     game->on_ground = 0;
     game->support_object = -1;
+    game->on_liana = 0;
+    game->liana_index = -1;
+    game->regrab_delay = 0.0f;
     game->health = SC_PLAYER_MAX_HEALTH;
-    game->hurt_timer = PLAYER_START_HARMLESS;
+    game->hurt_timer = PLAYER_RESTART_GRACE;
     game->spark_time = 0.0f;
     game->megajump_timer = 0.0f;
     game->hypershoes_timer = 0.0f;
     game->shield_timer = 0.0f;
+    memset(game->projectiles, 0, sizeof(game->projectiles));
+}
+
+static void hero_die(SCGame *game, int fell)
+{
+    /* CMainHero.Punish -> BT_DEATH / level bounds -> BT_DEATHFALL:
+     * play the 2 s death animation first; SuperCowGame.PhysicGame
+     * processes b_maindeath afterwards (finish_death). */
+    if (game->death_timer > 0.0f) return;
+    game->death_timer = PLAYER_DEATH_TIME;
+    game->health = 0;
+    game->vx = 0.0f;
+    game->vy = 0.0f;
+    if (fell) game->on_ground = 0;
+    game->support_object = -1;
+    game->sound_events |= SC_EVENT(HURT);
+    game->life_event |= SC_LIFE_EVENT_DEATH;
 }
 
 static int punish_hero(SCGame *game, int damage)
 {
     /* CMainHero.Punish: subtract hit points, 3 s of invulnerability; no
      * knock-back in the original.  Returns 1 when the hero died. */
+    if (game->death_timer > 0.0f) return 0;
     if (game->hurt_timer > 0.0f || game->shield_timer > 0.0f) return 0;
     game->took_damage = 1;
     game->health -= damage;
     game->sound_events |= SC_EVENT(HURT);
     game->hurt_timer = PLAYER_HURT_TIME;
     if (game->health <= 0) {
-        hero_die(game);
+        hero_die(game, 0);
         return 1;
     }
     return 0;
@@ -2467,7 +2495,7 @@ static void collect_and_check_exit(SCGame *game, const SCLevel *level, float dt)
         }
         if (is_reset_hazard(name)) {
             if (feet_in_rect(game, obj->rect)) {
-                hero_die(game);
+                hero_die(game, 1);
                 return;
             }
             continue;
@@ -3094,6 +3122,8 @@ void sc_game_reset(SCGame *game)
     game->support_object = -1;
     game->health = SC_PLAYER_MAX_HEALTH;
     game->hurt_timer = 0.0f;
+    game->death_timer = 0.0f;
+    game->life_event = 0;
     game->spark_time = 0.0f;
     game->kills = 0;
     game->megajump_timer = 0.0f;
@@ -3732,6 +3762,7 @@ void sc_game_update_ex(SCGame *game, const SCLevel *level, float dt,
     float prev_feet_y = game ? game->y : 0.0f;
     if (!game || !level) return;
     game->sound_events = 0;
+    game->life_event = 0;
     if (restart) {
         sc_game_reset(game);
         return;
@@ -3739,6 +3770,13 @@ void sc_game_update_ex(SCGame *game, const SCLevel *level, float dt,
     if (game->won) return;
     if (dt < 0.0f) dt = 0.0f;
     if (dt > 0.05f) dt = 0.05f;
+    if (game->death_timer > 0.0f) {
+        /* BT_DEATH / BT_DEATHFALL: controls and collisions are frozen
+           until Death() reports b_maindeath to SuperCowGame. */
+        game->death_timer -= dt;
+        if (game->death_timer <= 0.0f) finish_death(game);
+        return;
+    }
     if (game->hurt_timer > 0.0f) game->hurt_timer -= dt;
     if (game->spark_time > 0.0f) game->spark_time -= dt;
     if (game->megajump_timer > 0.0f) game->megajump_timer -= dt;
@@ -3933,7 +3971,7 @@ void sc_game_update_ex(SCGame *game, const SCLevel *level, float dt,
         game->on_ground = 1;
     }
     if (game->y < PLAYER_DEATH_Y || game->x < -520.0f || game->x > 520.0f)
-        hero_die(game);
+        hero_die(game, 1);
 
     /* Rotate exactly once per audible event, including lethal damage,
        which can pass through both punish_hero and hero_die. */

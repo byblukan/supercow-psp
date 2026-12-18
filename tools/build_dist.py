@@ -73,6 +73,7 @@ MENU_STRINGS = [
     'stats', 'yourscore', 'coinstat', 'gemstat', 'monsterstat', 'secretstat',
     'completeness',
     'gameover', 'dontbesad', 'loselastlife',
+    'loselife', 'onemorelife', 'lastlife',
     'continue', 'introname',
     'introcomics1', 'introcomics2', 'introcomics3', 'introcomics4', 'introcomics5',
     'runkey', 'jumpkey', 'levelcomplete', 'menu', 'restart level',

@@ -84,6 +84,7 @@ static void test_picket_kills(void)
     SCLevel level;
     SCLevelObject objects[2];
     SCGame game;
+    int i;
 
     build_base(&level, objects, 2);
     set_obj(&objects[1], "picket", 20.0f, 8.0f, 24.0f, 4.0f);
@@ -92,11 +93,47 @@ static void test_picket_kills(void)
     game.x = 22.0f;
     game.y = 4.0f;
     sc_game_update(&game, &level, DT, 0, 0, 0, 0);
-    /* Punish(110) is more than the 100 HP the hero has: instant respawn. */
+    /* Punish(110): BT_DEATH for 2000 ms before b_maindeath. */
+    assert(game.health == 0);
+    assert(game.death_timer > 1.9f);
+    assert(game.life_event & SC_LIFE_EVENT_DEATH);
+    assert(game.deaths == 0 && game.lives == 3);
+    /* The death animation freezes controls and ignores hits. */
+    sc_game_update(&game, &level, DT, 1, 1, 0, 0);
+    assert(game.deaths == 0 && game.x == 22.0f && game.y == 4.0f);
+    for (i = 0; i < 130 && game.death_timer > 0.0f; i++)
+        sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+    assert(game.death_timer == 0.0f);
+    assert(game.life_event & SC_LIFE_EVENT_RESPAWN);
     assert(game.deaths == 1);
-    assert(game.lives == 2);
+    assert(game.lives == 2);   /* one life lost at b_maindeath */
     assert(game.health == SC_PLAYER_MAX_HEALTH);
     assert(game.x == game.spawn_x && game.y == game.spawn_y);
+    assert(game.hurt_timer > 2.5f); /* 3 s RestartAfterLoseLife grace */
+    sc_game_free(&game);
+}
+
+static void test_last_life_game_over(void)
+{
+    SCLevel level;
+    SCLevelObject objects[2];
+    SCGame game;
+    int i;
+
+    build_base(&level, objects, 2);
+    set_obj(&objects[1], "picket", 20.0f, 8.0f, 24.0f, 4.0f);
+    assert(sc_game_init(&game, &level) == 0);
+    game.lives = 1;
+    game.x = 22.0f;
+    game.y = 4.0f;
+    sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+    assert(game.life_event & SC_LIFE_EVENT_DEATH);
+    for (i = 0; i < 130 && game.death_timer > 0.0f; i++)
+        sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+    assert(game.game_over);
+    assert(game.life_event & SC_LIFE_EVENT_GAMEOVER);
+    assert(!(game.life_event & SC_LIFE_EVENT_RESPAWN));
+    assert(game.deaths == 1);
     sc_game_free(&game);
 }
 
@@ -187,8 +224,14 @@ static void test_deadzone_respawn_keeps_state(void)
     game.x = 22.0f;
     game.y = 4.0f;
     sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+    assert(game.death_timer > 1.9f);
+    assert(game.life_event & SC_LIFE_EVENT_DEATH);
+    assert(game.deaths == 0);
+    for (int i = 0; i < 130 && game.death_timer > 0.0f; i++)
+        sc_game_update(&game, &level, DT, 0, 0, 0, 0);
     /* Death respawns at the checkpoint and keeps the collected state -
      * SuperCowGame.RestartAfterLoseLife. */
+    assert(game.life_event & SC_LIFE_EVENT_RESPAWN);
     assert(game.deaths == 1);
     assert(game.coins == 1);
     assert(game.x == game.spawn_x && game.y == game.spawn_y);
@@ -199,6 +242,7 @@ int main(void)
 {
     test_fire_and_rake();
     test_picket_kills();
+    test_last_life_game_over();
     test_guillotine_strikes();
     test_guillotine_extraparam_parse();
     test_scenery_never_hurts();

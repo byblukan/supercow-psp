@@ -848,6 +848,163 @@ static float font_box_size(const char *text, float width, float height, float si
     return size;
 }
 
+/* --- Text.AddFunnyText / DrawFunnyTexts (original per-character wave) ---
+   CCloudObj/hero messages use 256 reusable character slots.  Each glyph
+   waits index*40 ms, pops in oversized (2x -> 1x, fading in over 1/6 of
+   totaltime), wobbles with 1 +/- 8% scale and +/-2 design-unit vertical
+   sine, then shrinks away in the last 1.5/6 of totaltime.  Coordinates
+   and sizes preserve the original y-up 1067x600 design space. */
+#define FUNNY_TEXT_CHARS 256
+#define FUNNY_TEXT_TIME  6.0f
+#define FUNNY_NATIVE_SCALE 0.87f
+typedef struct {
+    unsigned short cp;
+    float offset_x;      /* advance origin relative to screen centre, px */
+    float center_y;      /* screen-space line centre, px (y down) */
+    float size;          /* rendered px at animation scale 1 */
+    float timer;         /* milliseconds (including queue delay) */
+    float totaltime;     /* milliseconds */
+    unsigned char active;
+} SCFunnyChar;
+static SCFunnyChar funny_chars[FUNNY_TEXT_CHARS];
+static int funny_next;
+
+static void funny_text_clear(void)
+{
+    memset(funny_chars, 0, sizeof(funny_chars));
+    funny_next = 0;
+}
+
+static void funny_text_update(float dt)
+{
+    float ms = dt * 1000.0f;
+    int i;
+    for (i = 0; i < FUNNY_TEXT_CHARS; ++i) {
+        SCFunnyChar *f = &funny_chars[i];
+        if (!f->active) continue;
+        f->timer -= ms;
+        if (f->timer <= 0.0f) f->active = 0;
+    }
+}
+
+/* Add one string in the original coordinate convention: y_up is screen
+   units above centre in the 600-high design (loselife +30, restart -30). */
+static void funny_text_add(const char *text, float y_up, float design_size,
+                           float totaltime)
+{
+    int cps[FUNNY_TEXT_CHARS];
+    float adv[FUNNY_TEXT_CHARS];
+    int n = 0, i;
+    const char *p = text;
+    float size, total = 0.0f, pen, center_y;
+    if (!text || !text[0] || totaltime <= 0.0f) return;
+    size = design_size * FUNNY_NATIVE_SCALE;
+    while (*p && n < FUNNY_TEXT_CHARS) {
+        int cp = sc_decode(&p);
+        if (cp == '\r' || cp == '\n') continue;
+        cps[n] = cp;
+        adv[n] = glyph_advance(cp) * size / font_line_height;
+        total += adv[n];
+        n++;
+    }
+    pen = -total * 0.5f;
+    center_y = SCR_HEIGHT * 0.5f - y_up * (SCR_HEIGHT / 600.0f);
+    for (i = 0; i < n; ++i) {
+        SCFunnyChar *f = &funny_chars[funny_next];
+        funny_next = (funny_next + 1) % FUNNY_TEXT_CHARS;
+        memset(f, 0, sizeof(*f));
+        f->cp = (unsigned short)cps[i];
+        f->offset_x = pen;
+        f->center_y = center_y;
+        f->size = size;
+        f->totaltime = totaltime;
+        f->timer = totaltime + (float)i * 40.0f;
+        f->active = 1;
+        pen += adv[i];
+    }
+}
+
+static void funny_add_glyph_quad(const FontGlyph *g, float gx, float gy,
+                                 float gw, float gh, unsigned int color)
+{
+    float u0, v0, u1, v1;
+    if (!g || !g->w || !g->h || g->page >= font_page_count ||
+        !font_page[g->page].ok) return;
+    if (font_quad_page != (int)g->page) {
+        font_flush();
+        font_quad_page = (int)g->page;
+    }
+    if (font_quad_n + 6 > FONT_QUAD_MAX) font_flush();
+    u0 = (float)g->x / (float)font_page_w[g->page];
+    v0 = (float)g->y / (float)font_page_h[g->page];
+    u1 = (float)(g->x + g->w) / (float)font_page_w[g->page];
+    v1 = (float)(g->y + g->h) / (float)font_page_h[g->page];
+    font_quads[font_quad_n + 0] = (TVertexC){u0, v0, color, gx, gy, 0.0f};
+    font_quads[font_quad_n + 1] = (TVertexC){u1, v0, color, gx + gw, gy, 0.0f};
+    font_quads[font_quad_n + 2] = (TVertexC){u1, v1, color, gx + gw, gy + gh, 0.0f};
+    font_quads[font_quad_n + 3] = (TVertexC){u0, v0, color, gx, gy, 0.0f};
+    font_quads[font_quad_n + 4] = (TVertexC){u1, v1, color, gx + gw, gy + gh, 0.0f};
+    font_quads[font_quad_n + 5] = (TVertexC){u0, v1, color, gx, gy + gh, 0.0f};
+    font_quad_n += 6;
+}
+
+static void funny_text_draw(void)
+{
+    int pass, i;
+    if (!font_ok) return;
+    font_flush();
+    for (pass = 0; pass < 2; ++pass) {
+        for (i = 0; i < FUNNY_TEXT_CHARS; ++i) {
+            const SCFunnyChar *f = &funny_chars[i];
+            const FontGlyph *g;
+            float unit, scale, alpha, yoff, size, s, gw, gh, x, y;
+            unsigned int color;
+            if (!f->active || f->timer <= 0.0f) continue;
+            unit = f->totaltime / FUNNY_TEXT_TIME;
+            if (f->timer > 6.0f * unit) continue;       /* per-character delay */
+            if (f->timer >= 5.0f * unit) {
+                float k = (6.0f * unit - f->timer) / unit;
+                alpha = k;
+                scale = 2.0f - k;
+                yoff = 0.0f;
+            } else if (f->timer <= 1.5f * unit) {
+                float k = f->timer / (1.5f * unit);
+                alpha = k;
+                scale = k;
+                yoff = 0.0f;
+            } else {
+                float k = (f->timer - 1.5f * unit) / (3.5f * unit) *
+                          (3.14159265f * 3.0f);
+                alpha = 1.0f;
+                scale = 1.0f + 0.08f * sinf(k);
+                yoff = 2.0f * sinf(k + k);
+            }
+            if (alpha < 0.0f) alpha = 0.0f;
+            if (alpha > 1.0f) alpha = 1.0f;
+            if (alpha <= 0.001f) continue;
+            scale *= scale;
+            g = font_find(f->cp);
+            if (!g || !g->w || !g->h) continue;
+            size = f->size * scale;
+            if (size < 0.5f) continue;
+            s = size / font_line_height;
+            gw = g->w * s;
+            gh = g->h * s;
+            x = SCR_WIDTH * 0.5f + f->offset_x * scale + g->bx * s;
+            y = f->center_y - yoff * (f->size / 25.0f) - gh * 0.5f;
+            if (pass == 0) {
+                x += 1.5f;
+                y += 1.5f;
+                color = ABGR(16, 10, 6, (int)(alpha * 180.0f + 0.5f));
+            } else {
+                color = ABGR(255, 255, 255, (int)(alpha * 255.0f + 0.5f));
+            }
+            funny_add_glyph_quad(g, x, y, gw, gh, color);
+        }
+        font_flush();
+    }
+}
+
 /* --- Menu strings and world-map data (menu/menu.bin) ------------------ */
 
 enum {
@@ -861,6 +1018,7 @@ enum {
     SC_STR_STATS, SC_STR_YOURSCORE, SC_STR_COINSTAT, SC_STR_GEMSTAT,
     SC_STR_MONSTERSTAT, SC_STR_SECRETSTAT, SC_STR_COMPLETENESS,
     SC_STR_GAMEOVER, SC_STR_DONTBESAD, SC_STR_LOSELASTLIFE,
+    SC_STR_LOSELIFE, SC_STR_ONEMORELIFE, SC_STR_LASTLIFE,
     SC_STR_CONTINUE, SC_STR_INTRONAME,
     SC_STR_INTRO1, SC_STR_INTRO2, SC_STR_INTRO3, SC_STR_INTRO4, SC_STR_INTRO5,
     SC_STR_RUNKEY, SC_STR_JUMPKEY, SC_STR_LEVELCOMPLETE, SC_STR_MENU,
@@ -2086,6 +2244,7 @@ static int load_level_finish(void)
         log_line("supercow_level.log", "%s", startup_error);
         return -1;
     }
+    funny_text_clear();
     /* The sprite list is built before platform state is initialized.
        Leave one extra world unit beyond the exact cull for rounding. */
     for (int k = obj_sprite_off[0]; k < obj_sprite_off[SC_LEVEL_LAYERS]; ++k) {
@@ -6133,6 +6292,7 @@ static void level_update(const SceCtrlData *pad, unsigned int pressed, float dt)
     }
     bg_seconds += dt;
     pickup_ms += (unsigned int)(dt * 1000.0f + 0.5f);
+    funny_text_update(dt);
     if (task_banner_time > 0.0f) task_banner_time -= dt;
     if (boss_banner_time > 0.0f) boss_banner_time -= dt;
     if (game.game_over) {
@@ -6214,6 +6374,12 @@ static void level_update(const SceCtrlData *pad, unsigned int pressed, float dt)
     sc_game_update_ex(&game, &level, dt, move_left, move_right,
                       (pad->Buttons & PSP_CTRL_UP) != 0 || pad->Ly < 80,
                       down, cross_down, 0);
+    if (game.life_event & SC_LIFE_EVENT_DEATH)
+        funny_text_add(sstr(SC_STR_LOSELIFE), 30.0f, 25.0f, 4000.0f);
+    if (game.life_event & SC_LIFE_EVENT_RESPAWN)
+        funny_text_add(game.lives == 1 ? sstr(SC_STR_LASTLIFE)
+                                       : sstr(SC_STR_ONEMORELIFE),
+                       -30.0f, 25.0f, 4000.0f);
     if (game.exit_open && !last_exit_open && game.level_task != SC_TASK_NONE) {
         task_banner_time = 3.5f;
         task_banner_task = game.level_task;
@@ -6343,6 +6509,7 @@ static void pause_update(unsigned int pressed)
         case 3:
             sc_game_reset(&game);
             game.lives = save_data.lives;
+            funny_text_clear();
             reset_level_camera();
             enter_screen(SCR_LEVEL);
             break;
@@ -7874,6 +8041,8 @@ static void draw_level_hud(void)
     draw_score_popups();
     draw_hud();
     font_flush(); /* seal the level frame before stats/game-over overlays */
+    funny_text_draw(); /* Text.DrawFunnyTexts after DrawGame/HUD */
+    font_flush();
     SC_PROF_GE_SIGNAL(3);
     SC_PROF_NOW(ht1);
     SC_PROF_SAMPLE(SC_PROF_DRAW_HUD, ht1 - ht0);

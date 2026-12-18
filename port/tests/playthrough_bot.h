@@ -201,6 +201,8 @@ static void pt_run(const SCLevel *level, SCGame *game, PTReport *rep,
            point, not mere proximity to the rightmost x (a hero pinned at
            a wall by repeated jumps is NOT making progress) --- */
         if (game->x > best_x) best_x = game->x;
+        /* The 2 s BT_DEATH/BT_DEATHFALL pause is not being stuck. */
+        if (game->death_timer > 0.0f) last_progress = frame;
         if (fabsf(game->x - anchor_x) > 2.0f) {
             anchor_x = game->x;
             last_progress = frame;
@@ -217,6 +219,8 @@ static void pt_run(const SCLevel *level, SCGame *game, PTReport *rep,
                and keeps the scripted route deterministic across enemy AI
                changes. */
             respawn_grace = PT_RESPAWN_GRACE;
+            last_progress = frame;
+            anchor_x = game->x;
         }
         prev_x = game->x;
         prev_y = game->y;

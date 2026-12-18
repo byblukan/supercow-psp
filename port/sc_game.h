@@ -10,6 +10,12 @@ void sc_tree_fruit_position(const SCLevelObject *tree, int slot, float *x, float
 
 #define SC_INITIAL_LIVES 3
 #define SC_PLAYER_HALF_WIDTH 1.0f
+/* One-shot UI events after a death animation (SuperCowGame b_maindeath /
+   RestartAfterLoseLife): DEATH starts the "loselife" caption, RESPAWN adds
+   "onemorelife"/"lastlife", GAMEOVER switches to the Game Over screen. */
+#define SC_LIFE_EVENT_DEATH    0x01u
+#define SC_LIFE_EVENT_RESPAWN  0x02u
+#define SC_LIFE_EVENT_GAMEOVER 0x04u
 #define SC_PLAYER_HEIGHT     4.5f
 #define SC_PLAYER_MAX_HEALTH 100
 
@@ -236,6 +242,8 @@ typedef struct {
     int enemy_count;
     int health;                  /* player hit points, SC_PLAYER_MAX_HEALTH when fresh */
     float hurt_timer;            /* seconds of invulnerability left after a hit */
+    float death_timer;           /* >0: 2 s BT_DEATH/BT_DEATHFALL before respawn */
+    unsigned char life_event;    /* SC_LIFE_EVENT_* raised by this update */
     int kills;                   /* monsters stomped since the last reset */
     int score;
     int lives;
