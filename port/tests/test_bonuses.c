@@ -92,6 +92,7 @@ static void test_garbage_stomped_only(void)
     SCLevel level;
     SCLevelObject objects[3];
     SCGame game;
+    int i;
 
     build_base(&level, objects, 3);
     set_obj(&objects[1], "bag", 20.0f, 8.0f, 24.0f, 4.0f);
@@ -111,13 +112,24 @@ static void test_garbage_stomped_only(void)
     game.y = 12.0f;
     game.vy = -12.0f;
     game.on_ground = 0;
-    {
-        int i;
-        for (i = 0; i < 60 && game.garbage == 0; i++)
-            sc_game_update(&game, &level, DT, 0, 0, 0, 0);
-    }
+    for (i = 0; i < 60 && game.garbage == 0; i++)
+        sc_game_update(&game, &level, DT, 0, 0, 0, 0);
     assert(game.garbage == 1);
     assert(game.vy > 0.0f);            /* bounce off the crushed trash */
+    /* DrawGarbage: +50 score popup, dust burst and the 1 s bloom timer. */
+    assert(game.score == 50);
+    assert(game.platforms[1].obj_time > 0.0f &&
+           game.platforms[1].obj_time < 0.2f);
+    {
+        int fx = 0, popups = 0;
+        for (i = 0; i < SC_MAX_GARBAGE_FX; i++)
+            if (game.garbage_fx[i].active) fx++;
+        for (i = 0; i < SC_SCORE_POPUPS; i++)
+            if (game.score_popups[i].active &&
+                game.score_popups[i].amount == 50) popups++;
+        assert(fx >= 10);             /* bag subtype emits 10 dust puffs */
+        assert(popups >= 1);
+    }
 
     /* The stomped bag is gone: the hero can now pass where it stood. */
     game.x = 22.0f;
@@ -125,6 +137,32 @@ static void test_garbage_stomped_only(void)
     game.vy = 0.0f;
     sc_game_update(&game, &level, DT, 0, 0, 0, 0);
     assert(game.y == 4.0f);
+
+    /* The bloom finishes in 1 s; petals keep falling after the dust
+       puffs expired, and the flower state is clamped at 1.0. */
+    game.x = 60.0f; game.y = 4.0f; game.vx = 0.0f; game.vy = 0.0f;
+    game.on_ground = 1;
+    for (i = 0; i < 70; i++)
+        sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+    assert(game.platforms[1].obj_time >= 0.999f);
+    assert(game.score == 50);
+    {
+        int fx = 0;
+        for (i = 0; i < SC_MAX_GARBAGE_FX; i++)
+            if (game.garbage_fx[i].active &&
+                game.garbage_fx[i].frame == 2) fx++; /* bag petals */
+        assert(fx >= 2);
+    }
+    /* A full level reset clears the crush effect and popup state. */
+    sc_game_reset(&game);
+    assert(game.garbage == 0 && game.platforms[1].obj_time == 0.0f);
+    {
+        int i2;
+        for (i2 = 0; i2 < SC_MAX_GARBAGE_FX; i2++)
+            assert(!game.garbage_fx[i2].active);
+        for (i2 = 0; i2 < SC_SCORE_POPUPS; i2++)
+            assert(!game.score_popups[i2].active);
+    }
     sc_game_free(&game);
 }
 

@@ -38,9 +38,9 @@
 export PSPDEV="$HOME/pspdev"
 export PATH="$PSPDEV/bin:$PATH"
 
-BUILD_NUM=125 ./rebuild.sh --test    # сборка + хостовые тесты
+BUILD_NUM=126 ./rebuild.sh --test    # сборка + хостовые тесты
 # или просто:
-BUILD_NUM=125 ./rebuild.sh
+BUILD_NUM=126 ./rebuild.sh
 ```
 
 Сборка занимает несколько минут: `tools/build_dist.py` компилирует `port/` в
@@ -58,7 +58,7 @@ PSP (или откройте `EBOOT.PBP` в PPSSPP). Для заливки на 
 - `SUPERCOW_XBOX_CONTENT` — путь к `Content` Xbox 360 (по умолчанию ищется
   `ref-xbox360/*/Content`).
 - `SC_PROFILE=1` / `DEBUG=1` — собрать с фазовым профайлером (`port/sc_prof.c`).
-- `BUILD_NUM` — номер сборки в логах (по умолчанию `125`).
+- `BUILD_NUM` — номер сборки в логах (по умолчанию `126`).
 
 ## Что собирается из чего
 
@@ -67,6 +67,7 @@ PSP (или откройте `EBOOT.PBP` в PPSSPP). Для заливки на 
 | PC `game/data` (JPGA/TGA/OGG/…) | `tools/xbox_art.py`, `jpga_convert.py` | текстуры SCPT RGBA4444/5650, атласы спрайтов |
 | PC `levels/*.lev` или Xbox `levels/*/*_lev.xnb` | `tools/xnb_decode.py`, `build_dist.py` | 47 уровней кампании (+ бонус-сцена в данных) |
 | `levelobjs/`, `sprites/`, `characters/`, `geomobjs/` | `build_dist.py`, `build_sprite_atlas.py`, `build_enemies.py`, `build_pickups.py` | атласы, модели, анимации |
+| PC `levelobjs/{sunflower1,romashka1,tomato1}.jpg`, `particles.tga` | `tools/build_pickups.py` | `sprites/garbage.4444` (эффект очистки мусора: цветы, пыль, лепестки) |
 | `ui/`, `gamemap/`, `comics/`, `pers/`, `trophies/`, `animbacks/` | `tools/build_menu_assets.py` | меню, карта, комиксы, титры, `menu.bin`, `diary.bin`, `credits.bin` |
 | `backgrounds.txt` + `levelbacks/` | `tools/build_backgrounds.py` | `levelbacks/backgrounds.bin` и фоны |
 | `font.tga` + `font.dat` | `tools/build_font.py` | атлас шрифта и `font.bin` |

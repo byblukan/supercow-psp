@@ -149,6 +149,39 @@ static void test_task2_needs_monsters(void)
     sc_game_free(&game);
 }
 
+static void test_task4_needs_garbage(void)
+{
+    SCLevel level;
+    SCLevelObject objects[4];
+    SCGame game;
+    int i;
+
+    build_base(&level, objects, 4, SC_TASK_GARBAGE);
+    set_obj(&objects[2], "bag", 10.0f, 8.0f, 14.0f, 4.0f);
+    set_obj(&objects[3], "box", 20.0f, 8.0f, 24.0f, 4.0f);
+    assert(sc_game_init(&game, &level) == 0);
+    assert(game.garbage_total == 2);
+    assert(!game.exit_open);
+
+    /* Stomp the first piece of trash: the task is not finished yet. */
+    game.x = 12.0f; game.y = 12.0f;
+    game.vx = 0.0f; game.vy = 0.0f; game.on_ground = 0;
+    for (i = 0; i < 80 && game.garbage == 0; i++)
+        sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+    assert(game.garbage == 1);
+    assert(!game.exit_open);
+
+    /* Stomp the second one: the exit opens and both gave +50. */
+    game.x = 22.0f; game.y = 12.0f;
+    game.vx = 0.0f; game.vy = 0.0f; game.on_ground = 0;
+    for (i = 0; i < 80 && game.garbage < 2; i++)
+        sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+    assert(game.garbage == 2);
+    assert(game.exit_open);
+    assert(game.score == 100);
+    sc_game_free(&game);
+}
+
 static void test_task5_needs_boss(void)
 {
     SCLevel level;
@@ -307,6 +340,7 @@ int main(void)
     test_task0_exit_open();
     test_task1_needs_key();
     test_task2_needs_monsters();
+    test_task4_needs_garbage();
     test_task5_needs_boss();
     test_exit_needs_feet_on_ground();
     test_toilet_is_not_an_exit();

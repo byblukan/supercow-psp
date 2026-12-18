@@ -82,6 +82,29 @@ typedef struct {
 #define SC_PROJECTILE_EGG     5   /* CPersBird2 egg bullet (Weapons type 2) */
 #define SC_BURSTS 8
 typedef struct { float x, y, start; unsigned color; } SCBurst;
+
+/* Garbage crush effect (CLevelObj.Touch/DrawGarbage): dust bursts,
+   flower petals and the "+50" score popup.  Rendering consumes these
+   records; the simulation owns their timers so reset clears them. */
+#define SC_MAX_GARBAGE_FX 64
+typedef struct {
+    float x, y, vx, vy;
+    float age, life;
+    float size0, size1;        /* start/end world size */
+    float rot, drot;           /* radians, radians/s */
+    float gravity;             /* units/s^2 on vy */
+    float alpha0, alpha1;
+    unsigned int rgb;
+    unsigned char frame;       /* 0 dust, 1..3 petals for subtype 0..2 */
+    int active;
+} SCGarbageFx;
+#define SC_SCORE_POPUPS 8
+typedef struct {
+    float x, y, vx, vy;
+    float age, life;
+    int amount;
+    int active;
+} SCScorePopup;
 #define SC_MAX_PROJECTILES    32
 /* Compact world-space bounds parallel to SCGame.interactive_ids so the
    per-frame collection pass can reject distant objects without touching
@@ -119,7 +142,7 @@ typedef struct {
     /* --- gameplay-audit additions, per level object --- */
     int used;             /* garbage stomped / checkpoint triggered / secret found */
     int hidden;           /* secret objects stay invisible (see sc_game_init) */
-    float obj_time;       /* guillotine cycle timer, seconds */
+    float obj_time;       /* garbage bloom age (0..1 s), guillotine/checkpoint timer */
     float strike_time;    /* guillotine: > 0 while the blade sweeps down */
     float tramp_time;     /* CLevelObj.DrawTrampo: pressed anim timer (300 ms) */
     int fruit_dropped;    /* first remaining slot in the canopy */
@@ -199,6 +222,8 @@ typedef struct {
     int moving_count;
     short *tramp_ids;            /* trampolines (for tramp_time countdown) */
     int tramp_count;
+    short *garbage_ids;          /* trash objects (task 4 / crush effects) */
+    int garbage_count;
     SCGameEnemy *enemies;
     int support_object;          /* index of the solid currently carrying the player, or -1 */
     int object_count;
@@ -245,6 +270,11 @@ typedef struct {
     int has_boss;                /* level spawned at least one boss */
     SCBurst bursts[SC_BURSTS];
     unsigned next_burst;
+    SCGarbageFx garbage_fx[SC_MAX_GARBAGE_FX];
+    unsigned char next_garbage_fx;
+    SCScorePopup score_popups[SC_SCORE_POPUPS];
+    unsigned char next_score_popup;
+    unsigned int garbage_seed;
     float swing_time, grip_distance, regrab_delay;
     int on_liana;                /* hero hanging on a liana */
     int liana_index;             /* object index of the current liana */
@@ -273,6 +303,20 @@ const SCProjectile *sc_game_projectile(const SCGame *game, int index);
 int  sc_game_object_collected(const SCGame *game, int object_index);
 void sc_game_get_object_rect(const SCGame *game, const SCLevel *level,
                              int object_index, float out_rect[4]);
+
+/* Garbage helpers shared with tests/renderer. */
+int sc_game_garbage_subtype(const char *name); /* -1 none, 0 barrel, 1 bag, 2 box */
+/* Deterministic per-object values matching CLevelObj.DrawGarbage's
+   frandom1/frandom2 so simulation and renderer agree without storing them. */
+static inline float sc_garbage_rand(int index, unsigned int salt)
+{
+    unsigned int x = (unsigned int)index * 747796405u +
+                     salt * 2891336453u + 0x9e3779b9u;
+    x = (x ^ (x >> 16)) * 0x7feb352du;
+    x = (x ^ (x >> 15)) * 0x846ca68bu;
+    x ^= x >> 16;
+    return (float)(x & 0xffffu) / 65535.0f;
+}
 
 /* Monster helpers shared with the renderer. */
 int sc_game_is_enemy_name(const char *name);

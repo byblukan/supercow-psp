@@ -1,8 +1,8 @@
 #!/bin/bash
 # Пересборка игры: EBOOT.PBP + дистрибутив dist/PSP.
-#   ./rebuild.sh            — только сборка (BUILD_NUM по умолчанию 125)
-#   BUILD_NUM=125 ./rebuild.sh
-#   DEBUG=1 BUILD_NUM=125 ./rebuild.sh — профайлер фаз кадра включён (sc_prof.c)
+#   ./rebuild.sh            — только сборка (BUILD_NUM по умолчанию 126)
+#   BUILD_NUM=126 ./rebuild.sh
+#   DEBUG=1 BUILD_NUM=126 ./rebuild.sh — профайлер фаз кадра включён (sc_prof.c)
 # Оригинальные данные игры должны лежать в game-data/game/data (или в
 # SUPERCOW_DATA), извлечённый Xbox 360 Content — в ref-xbox360/*/Content
 # (или в SUPERCOW_XBOX_CONTENT); ассеты в репозиторий не входят.
@@ -13,7 +13,7 @@ cd "$HERE"
 
 export PSPDEV="${PSPDEV:-$HOME/pspdev}"
 export PATH="$PSPDEV/bin:$PATH"
-N="${BUILD_NUM:-125}"
+N="${BUILD_NUM:-126}"
 # DEBUG=1 -> SC_PROFILE=1 for the PSP binary (host unit tests stay -O2).
 if [ "${DEBUG:-0}" = "1" ]; then export SC_PROFILE=1; fi
 
@@ -87,6 +87,6 @@ if [ "${1:-}" = "--test" ]; then
                      "$PACKAGE/sprites/levelobj_atlas1.4444"
   gcc -O2 -Wall -Iport -idirafter "$PSPDEV/psp/include" -idirafter "$PSPDEV/psp/sdk/include" \
       port/tests/test_tex.c port/sc_tex.c -o "$T/test_tex"
-  "$T/test_tex" "$PACKAGE/ui/"*.4444 "$PACKAGE/menu/loadscreen.4444" "$PACKAGE/menu/loadbar.4444"
+  "$T/test_tex" "$PACKAGE/ui/"*.4444 "$PACKAGE/menu/loadscreen.4444" "$PACKAGE/menu/loadbar.4444" "$PACKAGE/sprites/garbage.4444"
   echo "ВСЕ ТЕСТЫ ПРОШЛИ"
 fi

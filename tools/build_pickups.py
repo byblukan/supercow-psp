@@ -7,6 +7,8 @@ from build_sprite_atlas import DATA, ROOT, parse_object_map
 from xbox_art import pixels as xbox_pixels
 from jpga_convert import write_raw4444_swizzled
 
+SC_GARBAGE_FRAME = 256
+
 
 def build(dest):
     header = (ROOT / 'port/sc_pickups.h').read_text()
@@ -50,6 +52,7 @@ def build(dest):
         x, y = frame % 8 * 64, frame // 8 * 64
         effects.paste(particles.crop((x, y, x+64, y+64)), (slot%2*64, slot//2*64))
     write_raw4444_swizzled(dest.with_name('effects.4444'), *effects.size, effects.tobytes())
+    build_garbage(dest.with_name('garbage.4444'))
 
     # DrawCheckpoint uses three faces for each of the two mushroom types.
     from xbox_art import load as xbox_image
@@ -60,6 +63,30 @@ def build(dest):
             image = xbox_image(src).resize((40, 80), Image.Resampling.LANCZOS)
             faces.paste(image, ((variant*3 + frame)*42 + 1, 1))
     write_raw4444_swizzled(dest.with_name('checkpoints.4444'), *faces.size, faces.tobytes())
+
+
+def build_garbage(dest):
+    """sprites/garbage.4444 (256x256, see sc_pickups.h).
+
+    Top half: CLevelObj.DrawGarbage's ar_flowers cells (sunflower1 for
+    barrel01/subtype 0, romashka1 for bag/1, tomato1 for box/2) resized to
+    128x128 squares (the original stretches them to the garbage rect).
+    Bottom-right quadrant: particles.tga frames 25,24,16,12 (dust and the
+    three petal types used by types 3,7,8,9).
+    """
+    atlas = Image.new('RGBA', (SC_GARBAGE_FRAME, SC_GARBAGE_FRAME), (0, 0, 0, 0))
+    for i, stem in enumerate(('sunflower1', 'romashka1', 'tomato1')):
+        w, h, rgba = xbox_pixels(DATA / 'levelobjs' / f'_a_{stem}.jpg')
+        image = Image.frombytes('RGBA', (w, h), rgba).resize(
+            (128, 128), Image.Resampling.LANCZOS)
+        atlas.paste(image, ((i & 1) * 128, (i >> 1) * 128))
+    particles = Image.open(DATA / 'particles.tga').convert('RGBA')
+    for i, frame in enumerate((25, 24, 16, 12)):
+        x, y = frame % 8 * 64, frame // 8 * 64
+        tile = particles.crop((x, y, x + 64, y + 64))
+        atlas.paste(tile, (128 + (i & 1) * 64, 128 + (i >> 1) * 64))
+    write_raw4444_swizzled(dest, SC_GARBAGE_FRAME, SC_GARBAGE_FRAME,
+                           atlas.tobytes())
 
 
 if __name__ == '__main__':

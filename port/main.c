@@ -212,7 +212,7 @@ static float screen_time;   /* defined with the screen machine below */
 /* draw_world_batch copies submitted vertices, so these sequential
    renderers can share staging storage even while the GE is busy. */
 static TVertex strip_vertices[MAX_SPRITE_TVERTS] __attribute__((aligned(16)));
-static SCTex pickup_tex, checkpoint_tex, effects_tex;
+static SCTex pickup_tex, checkpoint_tex, effects_tex, garbage_tex;
 static short cloud_ids[SC_LEVEL_MAX_OBJECTS];
 static int cloud_count, glow_count;
 static int ambient_count;
@@ -302,6 +302,7 @@ typedef struct {
     unsigned int color;
     float x, y, z;
 } TVertexC;
+static TVertexC garbage_fx_tverts[SC_MAX_GARBAGE_FX * 6] __attribute__((aligned(16)));
 
 typedef struct {
     SCTex tex;
@@ -1541,6 +1542,17 @@ static void load_object_textures(void)
     if (!rc && (pickup_tex.w != 512 || pickup_tex.h != 512)) {
         sc_tex_free(&pickup_tex);
         rc = -1;
+    }
+    /* Build-126 garbage crush/bloom atlas (flower cells + particle cells). */
+    {
+        int grc = sc_tex_load_rgba("sprites/garbage.4444", &garbage_tex);
+        if (!grc && (garbage_tex.w != SC_GARBAGE_TEX_SIZE ||
+                     garbage_tex.h != SC_GARBAGE_TEX_SIZE)) {
+            sc_tex_free(&garbage_tex);
+            grc = -1;
+        }
+        log_line("supercow_level.log", "garbage tex rc=%d bytes=%u",
+                 grc, garbage_tex.bytes);
     }
     log_line("supercow_level.log", "pickups rc=%d bytes=%u", rc, pickup_tex.bytes);
     sceKernelDcacheWritebackAll();
@@ -3343,6 +3355,247 @@ static void fx_star(FXBatch *b, float x, float y, float r, unsigned color)
     fx_line(b,x,y-r,0,2*r,0.65f,color);
 }
 
+/* ---- Garbage crush effect (CLevelObj.DrawGarbage, BUILD 126) ----
+   A stomped bag/box/barrel sinks downward while rotating for one second,
+   bursts dust and petals, pays +50 and leaves a flower growing up from
+   the spot with the original 1 - |(1-n)^2 cos(4*pi*n^3)| wobble. */
+static int push_rotated_sprite(TVertex *buf, int cap, int n, float wx, float wy,
+                               float w, float h, float angle,
+                               float ul, float vt, float ur, float vb)
+{
+    float sx, sy, c = cosf(angle), s = sinf(angle);
+    float hw = w * cam_zoom * 0.5f, hh = h * cam_zoom * 0.5f;
+    static const int order[6] = { 0, 1, 2, 0, 2, 3 };
+    float ox[4], oy[4], px[4], py[4];
+    int k;
+    if (n + 6 > cap) return n;
+    ox[0] = -hw; oy[0] =  hh;
+    ox[1] =  hw; oy[1] =  hh;
+    ox[2] =  hw; oy[2] = -hh;
+    ox[3] = -hw; oy[3] = -hh;
+    world_to_screen(wx, wy, &sx, &sy);
+    for (k = 0; k < 4; ++k) {
+        px[k] = sx + ox[k] * c - oy[k] * s;
+        py[k] = sy + ox[k] * s + oy[k] * c;
+    }
+    for (k = 0; k < 6; ++k) {
+        int q = order[k];
+        buf[n + k].u = (q == 1 || q == 2) ? ur : ul;
+        buf[n + k].v = (q == 2 || q == 3) ? vt : vb;
+        buf[n + k].x = px[q];
+        buf[n + k].y = py[q];
+        buf[n + k].z = 0.0f;
+    }
+    return n + 6;
+}
+
+static int push_rotated_fx(int n, float wx, float wy, float size, float angle,
+                           float ul, float vt, float ur, float vb,
+                           unsigned int color)
+{
+    static const int order[6] = { 0, 1, 2, 0, 2, 3 };
+    float sx, sy, c = cosf(angle), s = sinf(angle);
+    float r = size * cam_zoom * 0.5f;
+    float ox[4], oy[4], px[4], py[4];
+    int k;
+    if (n + 6 > SC_MAX_GARBAGE_FX * 6) return n;
+    ox[0] = -r; oy[0] =  r;
+    ox[1] =  r; oy[1] =  r;
+    ox[2] =  r; oy[2] = -r;
+    ox[3] = -r; oy[3] = -r;
+    world_to_screen(wx, wy, &sx, &sy);
+    for (k = 0; k < 4; ++k) {
+        px[k] = sx + ox[k] * c - oy[k] * s;
+        py[k] = sy + ox[k] * s + oy[k] * c;
+    }
+    for (k = 0; k < 6; ++k) {
+        int q = order[k];
+        TVertexC *v = &garbage_fx_tverts[n + k];
+        v->u = (q == 1 || q == 2) ? ur : ul;
+        v->v = (q == 2 || q == 3) ? vt : vb;
+        v->color = color;
+        v->x = px[q];
+        v->y = py[q];
+        v->z = 0.0f;
+    }
+    return n + 6;
+}
+
+static void draw_garbage_effects(int layer)
+{
+    int k, n = 0;
+    int count;
+    float half_w, half_h;
+    if (!game.platforms) return;
+    count = game.garbage_ids ? game.garbage_count : level.object_count;
+    half_w = SCR_WIDTH * 0.5f / cam_zoom + 2.0f;
+    half_h = SCR_HEIGHT * 0.5f / cam_zoom + 2.0f;
+
+    /* 1. Blooming flowers (CLevelObj.DrawGarbage first quad). */
+    if (garbage_tex.data) {
+        for (k = 0; k < count; ++k) {
+            int i = game.garbage_ids ? game.garbage_ids[k] : k;
+            const SCLevelObject *obj;
+            const SCGamePlatform *pl;
+            int subtype, cell;
+            float l, r, b, t, age, f1, f2, f3, dir, scale2;
+            float grow, hgt, ul, ur, vt, vb, cx, cy;
+            if (i < 0 || i >= level.object_count) continue;
+            obj = &level.objects[i];
+            subtype = sc_game_garbage_subtype(obj->name);
+            if (subtype < 0 || obj_layer[i] != layer) continue;
+            pl = &game.platforms[i];
+            if (!pl->used || pl->obj_time <= 0.0f) continue;
+            l = fminf(obj->rect[0], obj->rect[2]);
+            r = fmaxf(obj->rect[0], obj->rect[2]);
+            b = fminf(obj->rect[1], obj->rect[3]);
+            t = fmaxf(obj->rect[1], obj->rect[3]);
+            if (r < cam_x - half_w || l > cam_x + half_w ||
+                t < cam_y - half_h || b > cam_y + half_h) continue;
+            age = fminf(1.0f, pl->obj_time);
+            f1 = sc_garbage_rand(i, 1);
+            f2 = sc_garbage_rand(i, 2);
+            f3 = sc_garbage_rand(i, 3);
+            dir = (f1 < 0.5f ? -1.0f : 1.0f) * (1.0f + f2);
+            scale2 = subtype == 0 ? 1.0f + 0.5f * f3 : 1.5f;
+            grow = 1.0f - fabsf((1.0f - age) * (1.0f - age) *
+                                cosf(12.5663706f * age * age * age));
+            hgt = (t - b) * (scale2 / 1.5f) * grow;
+            if (hgt <= 0.001f) continue;
+            cell = subtype; /* 0 sunflower/barrel, 1 romashka/bag, 2 tomato/box */
+            cx = (float)(cell & 1) * 128.0f;
+            cy = (float)(cell >> 1) * 128.0f;
+            ul = (cx + 0.5f) / 256.0f;
+            ur = (cx + 127.5f) / 256.0f;
+            vt = (cy + 0.5f) / 256.0f;
+            vb = (cy + 127.5f) / 256.0f;
+            if (dir < 0.0f) { float tmp = ul; ul = ur; ur = tmp; }
+            n = push_trect_buffer(object_sprite_tverts, MAX_OBJECT_SPRITE_TVERTS,
+                                  l, b, r, b + hgt, ul, vb, ur, vt, n);
+        }
+        if (n > 0) {
+            begin_atlas_draw();
+            sceGuTexMode(garbage_tex.psm, 0, 0,
+                         garbage_tex.swizzled ? GU_TRUE : GU_FALSE);
+            sceGuTexImage(0, garbage_tex.w, garbage_tex.h,
+                          garbage_tex.bufw, garbage_tex.data);
+            draw_world_batch(object_sprite_tverts, n);
+            sceGuDisable(GU_BLEND);
+            sceGuDisable(GU_TEXTURE_2D);
+        }
+    }
+
+    /* 2. The stomped trash itself sinks and spins for 1 s. */
+    if (level_sprites_ok) {
+        int page = -1, m = 0;
+        for (k = 0; k < count; ++k) {
+            int i = game.garbage_ids ? game.garbage_ids[k] : k;
+            const SCLevelObject *obj;
+            const SCGamePlatform *pl;
+            const SCTex *tex;
+            const SCSpriteItem *sprite;
+            int subtype, pg;
+            float l, r, b, t, age, f1, f2, f3, dir, scale2, cx, cy, bound;
+            if (i < 0 || i >= level.object_count) continue;
+            obj = &level.objects[i];
+            subtype = sc_game_garbage_subtype(obj->name);
+            if (subtype < 0 || obj_layer[i] != layer || obj_atlas_idx[i] < 0)
+                continue;
+            pl = &game.platforms[i];
+            if (!pl->used || pl->obj_time <= 0.0f || pl->obj_time >= 1.0f)
+                continue;
+            age = pl->obj_time;
+            l = fminf(obj->rect[0], obj->rect[2]);
+            r = fmaxf(obj->rect[0], obj->rect[2]);
+            b = fminf(obj->rect[1], obj->rect[3]);
+            t = fmaxf(obj->rect[1], obj->rect[3]);
+            f1 = sc_garbage_rand(i, 1);
+            f2 = sc_garbage_rand(i, 2);
+            f3 = sc_garbage_rand(i, 3);
+            dir = (f1 < 0.5f ? -1.0f : 1.0f) * (1.0f + f2);
+            scale2 = subtype == 0 ? 1.0f + 0.5f * f3 : 1.5f;
+            cx = (l + r) * 0.5f;
+            cy = (b + t) * 0.5f - 17.0f * scale2 * age * age;
+            bound = (r - l) + (t - b) + 2.0f;
+            if (cx < cam_x - half_w - bound || cx > cam_x + half_w + bound ||
+                cy < cam_y - half_h - bound || cy > cam_y + half_h + bound)
+                continue;
+            sprite = &level_sprites.items[obj_atlas_idx[i]];
+            pg = sprite->page;
+            if (pg < 0 || pg >= level_sprites.page_count) continue;
+            if (page < 0) {
+                begin_atlas_draw();
+                page = pg;
+                m = 0;
+            } else if (pg != page || m + 6 > MAX_OBJECT_SPRITE_TVERTS) {
+                if (m > 0) draw_atlas_batch(page, m);
+                page = pg;
+                m = 0;
+            }
+            tex = &level_sprites.textures[pg];
+            m = push_rotated_sprite(object_sprite_tverts, MAX_OBJECT_SPRITE_TVERTS,
+                                    m, cx, cy, r - l, t - b,
+                                    age * 220.0f * dir * 0.01745329252f,
+                                    (sprite->x + 0.5f) / tex->w,
+                                    (sprite->y + 0.5f) / tex->h,
+                                    (sprite->x + sprite->w - 0.5f) / tex->w,
+                                    (sprite->y + sprite->h - 0.5f) / tex->h);
+        }
+        if (page >= 0) {
+            if (m > 0) draw_atlas_batch(page, m);
+            sceGuDisable(GU_BLEND);
+            sceGuDisable(GU_TEXTURE_2D);
+        }
+    }
+}
+
+static void draw_garbage_particles(void)
+{
+    int i, n = 0;
+    if (!garbage_tex.data) return;
+    for (i = 0; i < SC_MAX_GARBAGE_FX; ++i) {
+        const SCGarbageFx *p = &game.garbage_fx[i];
+        float t, size, alpha, ul, ur, vt, vb;
+        unsigned int rgb, color;
+        int cell;
+        float x0, y0;
+        if (!p->active || p->life <= 0.0f) continue;
+        t = p->age / p->life;
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.001f) continue;
+        size = p->size0 * (1.0f - t) + p->size1 * t;
+        alpha = p->alpha0 * (1.0f - t) + p->alpha1 * t;
+        if (size <= 0.01f || alpha <= 0.003f) continue;
+        cell = p->frame & 3;
+        x0 = 128.0f + (float)(cell & 1) * 64.0f;
+        y0 = 128.0f + (float)(cell >> 1) * 64.0f;
+        ul = (x0 + 0.5f) / 256.0f;
+        ur = (x0 + 63.5f) / 256.0f;
+        vt = (y0 + 0.5f) / 256.0f;
+        vb = (y0 + 63.5f) / 256.0f;
+        rgb = p->rgb;
+        color = ABGR((int)((rgb >> 16) & 255u), (int)((rgb >> 8) & 255u),
+                     (int)(rgb & 255u), (int)(alpha * 255.0f + 0.5f));
+        n = push_rotated_fx(n, p->x, p->y, size, p->rot,
+                            ul, vt, ur, vb, color);
+    }
+    if (n <= 0) return;
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+    sceGuTexMode(garbage_tex.psm, 0, 0,
+                 garbage_tex.swizzled ? GU_TRUE : GU_FALSE);
+    sceGuTexImage(0, garbage_tex.w, garbage_tex.h,
+                  garbage_tex.bufw, garbage_tex.data);
+    sceKernelDcacheWritebackRange(garbage_fx_tverts, n * sizeof(*garbage_fx_tverts));
+    sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 |
+                    GU_VERTEX_32BITF | GU_TRANSFORM_3D, n, 0, garbage_fx_tverts);
+    sceGuDisable(GU_BLEND);
+    sceGuDisable(GU_TEXTURE_2D);
+}
+
 static void draw_scene_particles(int layer)
 {
     FXBatch b = {0};
@@ -3419,13 +3672,15 @@ static void draw_scene_particles(int layer)
             }
         }
     }
-    if (!b.n) return;
-    sceGuDisable(GU_TEXTURE_2D);
-    sceGuEnable(GU_BLEND);
-    sceGuBlendFunc(GU_ADD,GU_SRC_ALPHA,GU_ONE_MINUS_SRC_ALPHA,0,0);
-    sceKernelDcacheWritebackRange(b.v,b.n*sizeof(CVertex));
-    sceGumDrawArray(GU_TRIANGLES,GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,b.n,0,b.v);
-    sceGuDisable(GU_BLEND);
+    if (b.n) {
+        sceGuDisable(GU_TEXTURE_2D);
+        sceGuEnable(GU_BLEND);
+        sceGuBlendFunc(GU_ADD,GU_SRC_ALPHA,GU_ONE_MINUS_SRC_ALPHA,0,0);
+        sceKernelDcacheWritebackRange(b.v,b.n*sizeof(CVertex));
+        sceGumDrawArray(GU_TRIANGLES,GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D,b.n,0,b.v);
+        sceGuDisable(GU_BLEND);
+    }
+    if (layer == 0) draw_garbage_particles();
 }
 
 static void draw_lightning(int layer)
@@ -5207,6 +5462,7 @@ static void free_level_assets(void)
     for (i = 0; i < 2; i++) { sc_tex_free(&bridge_tex[i]); bridge_tex_ok[i] = 0; }
     sc_tex_free(&pickup_tex);
     sc_tex_free(&effects_tex);
+    sc_tex_free(&garbage_tex);
     for (i = 0; i < 3; ++i) sc_tex_free(&water_tex[i]);
     sc_tex_free(&checkpoint_tex);
     for (i = 0; i < 3; i++) { sc_tex_free(&coin_tex[i]); coin_tex_ok[i] = 0; }
@@ -7388,6 +7644,7 @@ static void draw_level_world(unsigned int frame)
         /* CLevelObj draws electricity behind the persistent portal frame. */
         draw_fire_and_exit(layer, 0);
         draw_level_sprite_layer(layer);
+        draw_garbage_effects(layer);
         draw_effects(layer);
         draw_fire_and_exit(layer, 1);
         draw_scene_particles(layer);
@@ -7424,6 +7681,34 @@ static void draw_level_world(unsigned int frame)
     SC_PROF_SAMPLE(SC_PROF_DRAW_CHR, prof_chr);
 }
 
+/* Original AddScore floating "+50": white text, 0.7 -> 0.35 world
+   size, drifting up and slowing under -5 u/s^2 for 1.3 s. */
+static void draw_score_popups(void)
+{
+    char text[16];
+    int i;
+    for (i = 0; i < SC_SCORE_POPUPS; ++i) {
+        const SCScorePopup *p = &game.score_popups[i];
+        float t, size, sx, sy, alpha;
+        if (!p->active || p->life <= 0.0f) continue;
+        t = p->age / p->life;
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) continue;
+        size = (0.70f - 0.35f * t) * cam_zoom;
+        if (size < 5.0f) size = 5.0f;
+        alpha = t > 0.75f ? (1.0f - t) / 0.25f : 1.0f;
+        world_to_screen(p->x, p->y, &sx, &sy);
+        if (sx < -40.0f || sx > SCR_WIDTH + 40.0f ||
+            sy < -30.0f || sy > SCR_HEIGHT + 30.0f) continue;
+        snprintf(text, sizeof(text), "+%d", p->amount);
+        font_draw_line(text, sx + 1.0f, sy + 1.0f - size * 0.5f, size,
+                       ABGR(16, 12, 8, (int)(190.0f * alpha)), 1);
+        font_draw_line(text, sx, sy - size * 0.5f, size,
+                       ABGR(255, 255, 255, (int)(255.0f * alpha)), 1);
+    }
+    font_flush();
+}
+
 /* HUD half of the level frame: drawn at native resolution even when
    the world went through the dynamic-resolution target. */
 static void draw_level_hud(void)
@@ -7446,6 +7731,7 @@ static void draw_level_hud(void)
         if (e->hp < e->max_hp)
             draw_flat_rect(mid, y, x + half, y + 2, ABGR(255, 0, 0, 155));
     }
+    draw_score_popups();
     draw_hud();
     font_flush(); /* seal the level frame before stats/game-over overlays */
     SC_PROF_GE_SIGNAL(3);

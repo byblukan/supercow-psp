@@ -87,11 +87,20 @@ static int is_gem(const char *name)
            strcmp(name, "scepter") == 0;
 }
 
+int sc_game_garbage_subtype(const char *name)
+{
+    /* [garbage/] (objID 8): barrel01 = 0, bag = 1, box = 2.  The subtype
+       selects the sound, particle colour and bloom flower. */
+    if (!name) return -1;
+    if (strcmp(name, "barrel01") == 0) return 0;
+    if (strcmp(name, "bag") == 0) return 1;
+    if (strcmp(name, "box") == 0) return 2;
+    return -1;
+}
+
 static int is_garbage(const char *name)
 {
-    /* [garbage/]: barrel01, bag, box - stomped for task 4. */
-    return strcmp(name, "barrel01") == 0 || strcmp(name, "bag") == 0 ||
-           strcmp(name, "box") == 0;
+    return sc_game_garbage_subtype(name) >= 0;
 }
 
 static int is_secret(const char *name)
@@ -1953,14 +1962,214 @@ const SCProjectile *sc_game_projectile(const SCGame *game, int index)
     return NULL;
 }
 
+static float garbage_rand(SCGame *game)
+{
+    unsigned int x = game->garbage_seed;
+    if (!x) x = 0x2545f491u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    game->garbage_seed = x;
+    return (float)((x >> 8) & 0xffffu) / 65535.0f;
+}
+
+static float garbage_srand(SCGame *game)
+{
+    return garbage_rand(game) * 2.0f - 1.0f;
+}
+
+static SCGarbageFx *garbage_fx_alloc(SCGame *game)
+{
+    int i;
+    for (i = 0; i < SC_MAX_GARBAGE_FX; ++i) {
+        if (!game->garbage_fx[i].active) {
+            game->next_garbage_fx = (unsigned char)((i + 1) % SC_MAX_GARBAGE_FX);
+            return &game->garbage_fx[i];
+        }
+    }
+    i = game->next_garbage_fx % SC_MAX_GARBAGE_FX;
+    game->next_garbage_fx = (unsigned char)((i + 1) % SC_MAX_GARBAGE_FX);
+    return &game->garbage_fx[i];
+}
+
+static void garbage_fx_add(SCGame *game, unsigned char frame,
+                           float x, float y, float vx, float vy,
+                           float size0, float size1, float life,
+                           float rot, float drot, float gravity,
+                           float alpha0, float alpha1, unsigned int rgb)
+{
+    SCGarbageFx *p = garbage_fx_alloc(game);
+    *p = (SCGarbageFx){
+        x, y, vx, vy, 0.0f, life, size0, size1, rot, drot, gravity,
+        alpha0, alpha1, rgb, frame, 1
+    };
+}
+
+/* CLevelObj.DrawGarbage: 1 - |(1-n)^2 * cos(4*pi*n^3)|. */
+static float garbage_growth(float age)
+{
+    float t = age < 1.0f ? age : 1.0f;
+    if (t < 0.0f) t = 0.0f;
+    return 1.0f - fabsf((1.0f - t) * (1.0f - t) *
+                        cosf(12.5663706f * t * t * t));
+}
+
+static void garbage_begin_crush(SCGame *game, const SCLevelObject *obj,
+                                int subtype, int index)
+{
+    float l = fminf(obj->rect[0], obj->rect[2]);
+    float r = fmaxf(obj->rect[0], obj->rect[2]);
+    float b = fminf(obj->rect[1], obj->rect[3]);
+    float t = fmaxf(obj->rect[1], obj->rect[3]);
+    float cx = (l + r) * 0.5f, cy = (b + t) * 0.5f;
+    float w = r - l, h = t - b;
+    int amount = subtype == 0 ? 7 : 10;
+    int i;
+
+    /* Particles.AddDynamicParticle(pos - (rand(w/2), h/2), 3, 7|10). */
+    {
+        float px = cx - garbage_srand(game) * (w * 0.5f);
+        float py = cy - h * 0.5f;
+        for (i = 0; i < amount; ++i) {
+            float size0 = 1.0f + garbage_rand(game) * 0.5f;
+            garbage_fx_add(game, 0, px, py,
+                           garbage_srand(game) * 4.0f,
+                           garbage_srand(game) * 2.0f,
+                           size0, size0 + 1.0f, 0.75f,
+                           garbage_rand(game) * 6.2831853f,
+                           garbage_srand(game) * 17.0f, 0.0f,
+                           0.5f, 0.0f, 0xffffffu);
+        }
+    }
+    /* AddScore(position, 50): floating "+50" text (0.7 -> 0.35 world size,
+       1300 ms, rising at 6..8 u/s with -5 u/s^2, drifting +-2 u/s). */
+    {
+        SCScorePopup *sp = &game->score_popups[game->next_score_popup];
+        game->next_score_popup =
+            (unsigned char)((game->next_score_popup + 1) % SC_SCORE_POPUPS);
+        *sp = (SCScorePopup){
+            cx, cy, garbage_srand(game) * 2.0f,
+            6.0f + garbage_rand(game) * 2.0f,
+            0.0f, 1.3f, 50, 1
+        };
+    }
+    (void)index;
+}
+
+static void garbage_emit_petals(SCGame *game, const SCLevelObject *obj,
+                                int index, int subtype, float num4)
+{
+    float l = fminf(obj->rect[0], obj->rect[2]);
+    float r = fmaxf(obj->rect[0], obj->rect[2]);
+    float b = fminf(obj->rect[1], obj->rect[3]);
+    float t = fmaxf(obj->rect[1], obj->rect[3]);
+    float cx = (l + r) * 0.5f, cy = (b + t) * 0.5f;
+    float w = r - l, h = t - b;
+    int i;
+
+    for (i = 0; i < 2; ++i) {
+        float x = cx + garbage_srand(game) * (w * 0.5f);
+        float y = cy + h * (num4 - 0.6f);
+        if (subtype < 2) {
+            /* types 7/8: petals shrink from 0.6..0.7 to 0, lifetime 1.5 s,
+               gravity -5 u/s^2. */
+            float size0 = 0.6f + garbage_rand(game) * 0.1f;
+            garbage_fx_add(game, (unsigned char)(1 + subtype), x, y,
+                           garbage_srand(game) * 2.0f,
+                           3.0f + garbage_rand(game) * 1.0f,
+                           size0, 0.0f, 1.5f,
+                           garbage_rand(game) * 6.2831853f,
+                           garbage_srand(game) * 17.0f, -5.0f,
+                           1.0f, 1.0f, 0xffffffu);
+        } else {
+            /* type 9 (box/tomato): coloured constant-size petals fading
+               out, faster launch, gravity -7.5 u/s^2. */
+            float size0 = 0.8f + garbage_rand(game) * 0.8f;
+            unsigned int rgb =
+                ((unsigned int)(255.0f * garbage_rand(game)) << 16) |
+                ((unsigned int)(255.0f * garbage_rand(game)) << 8) |
+                 (unsigned int)(255.0f * garbage_rand(game));
+            garbage_fx_add(game, 3, x + garbage_srand(game), y,
+                           garbage_srand(game) * 2.0f,
+                           4.0f + garbage_rand(game) * 3.0f,
+                           size0, size0, 1.5f,
+                           garbage_rand(game) * 6.2831853f,
+                           garbage_srand(game) * 17.0f, -7.5f,
+                           1.0f, 0.0f, rgb);
+        }
+    }
+    (void)index;
+}
+
+static void update_garbage_effects(SCGame *game, const SCLevel *level, float dt)
+{
+    int i;
+    if (!game) return;
+    if (game->platforms && game->garbage_ids) {
+        for (i = 0; i < game->garbage_count; ++i) {
+            int idx = game->garbage_ids[i];
+            SCGamePlatform *pl = &game->platforms[idx];
+            float prev, next;
+            if (!pl->used || pl->obj_time <= 0.0f) continue;
+            prev = pl->obj_time;
+            if (prev >= 1.0f) continue;
+            next = prev + dt;
+            if (next > 1.0f) next = 1.0f;
+            pl->obj_time = next;
+            /* DrawGarbage emits two petals around 0.1, 0.2, 0.3, 0.4 s. */
+            if (prev < 0.5f && next <= 0.5f) {
+                int a = (int)(prev * 10.0f);
+                int b = (int)(next * 10.0f);
+                int step;
+                const SCLevelObject *obj = &level->objects[idx];
+                int subtype = sc_game_garbage_subtype(obj->name);
+                float raw = garbage_growth(prev);
+                float fx2 = subtype == 0 ?
+                            1.0f + 0.5f * sc_garbage_rand(idx, 3) : 1.5f;
+                float num4 = raw * (fx2 / 1.5f);
+                for (step = a + 1; step <= b && step <= 4; ++step)
+                    if (subtype >= 0)
+                        garbage_emit_petals(game, obj, idx, subtype, num4);
+            }
+        }
+    }
+    for (i = 0; i < SC_MAX_GARBAGE_FX; ++i) {
+        SCGarbageFx *p = &game->garbage_fx[i];
+        if (!p->active) continue;
+        p->age += dt;
+        if (p->age >= p->life) { p->active = 0; continue; }
+        p->x += p->vx * dt;
+        p->y += p->vy * dt;
+        p->vy += p->gravity * dt;
+        p->rot += p->drot * dt;
+    }
+    for (i = 0; i < SC_SCORE_POPUPS; ++i) {
+        SCScorePopup *p = &game->score_popups[i];
+        if (!p->active) continue;
+        p->age += dt;
+        if (p->age >= p->life) { p->active = 0; continue; }
+        p->x += p->vx * dt;
+        p->y += p->vy * dt;
+        p->vy -= 5.0f * dt;
+    }
+}
+
 static void collect_garbage(SCGame *game, const SCLevel *level, int index)
 {
+    SCGamePlatform *pl;
     if (!game->platforms || index < 0 || index >= game->object_count) return;
-    if (game->platforms[index].used) return;
-    game->platforms[index].used = 1;
+    pl = &game->platforms[index];
+    if (pl->used) return;
+    pl->used = 1;
+    pl->obj_time = 0.001f;              /* 1 ms: DrawGarbage bloom starts */
     if (game->collected) game->collected[index] = 1;
     game->garbage++;
-    game->sound_events |= !strcmp(level->objects[index].name, "bag") ? SC_EVENT(BAG) : SC_EVENT(GARBAGE);
+    game->score += 50;                  /* DrawGarbage: AddScore(position, 50) */
+    {
+        int subtype = sc_game_garbage_subtype(level->objects[index].name);
+        game->sound_events |= subtype == 1 ? SC_EVENT(BAG) : SC_EVENT(GARBAGE);
+        garbage_begin_crush(game, &level->objects[index], subtype, index);
+    }
 }
 
 float sc_blade_extension(const SCGamePlatform *state)
@@ -2483,10 +2692,10 @@ int sc_game_init(SCGame *game, const SCLevel *level)
         {
             int c_rigid = 0, c_plat = 0, c_tri = 0, c_inter = 0;
             int c_cloudtree = 0, c_fruit = 0, c_guil = 0, c_liana = 0;
-            int c_bonus = 0, c_moving = 0, c_tramp = 0;
+            int c_bonus = 0, c_moving = 0, c_tramp = 0, c_garbage = 0;
             int w_rigid = 0, w_plat = 0, w_tri = 0, w_inter = 0;
             int w_cloudtree = 0, w_fruit = 0, w_guil = 0, w_liana = 0;
-            int w_bonus = 0, w_moving = 0, w_tramp = 0;
+            int w_bonus = 0, w_moving = 0, w_tramp = 0, w_garbage = 0;
             for (i = 0; i < game->object_count; i++) {
                 const SCLevelObject *obj = &level->objects[i];
                 const SCGamePlatform *pl = &game->platforms[i];
@@ -2495,6 +2704,7 @@ int sc_game_init(SCGame *game, const SCLevel *level)
                 if ((role & ROLE_PLATFORM) && !is_rotated_platform(obj)) c_plat++;
                 if (role & ROLE_TRIANGLE) c_tri++;
                 if (role & ROLE_INTERACTIVE) c_inter++;
+                if (role && is_garbage(obj->name)) c_garbage++;
                 if (role & (ROLE_CLOUD | ROLE_FRUIT)) c_cloudtree++;
                 if (role & ROLE_FRUIT) c_fruit++;
                 if (role & ROLE_GUILLOTINE) c_guil++;
@@ -2525,6 +2735,7 @@ int sc_game_init(SCGame *game, const SCLevel *level)
             SC_ALLOC_ID_LIST(bonus_ids, c_bonus);
             SC_ALLOC_ID_LIST(moving_ids, c_moving);
             SC_ALLOC_ID_LIST(tramp_ids, c_tramp);
+            SC_ALLOC_ID_LIST(garbage_ids, c_garbage);
 #undef SC_ALLOC_ID_LIST
             for (i = 0; i < game->object_count; i++) {
                 const SCLevelObject *obj = &level->objects[i];
@@ -2554,6 +2765,8 @@ int sc_game_init(SCGame *game, const SCLevel *level)
                 if (role & ROLE_FRUIT) game->fruit_ids[w_fruit++] = (short)i;
                 if (role & ROLE_GUILLOTINE) game->guillotine_ids[w_guil++] = (short)i;
                 if (role & ROLE_LIANA) game->liana_ids[w_liana++] = (short)i;
+                if (role && is_garbage(obj->name))
+                    game->garbage_ids[w_garbage++] = (short)i;
                 if (pl->reanimate_time > 0.0f) game->bonus_ids[w_bonus++] = (short)i;
                 if (pl->moving) game->moving_ids[w_moving++] = (short)i;
                 if ((role & ROLE_PLATFORM) && is_trampoline(obj->name))
@@ -2570,6 +2783,7 @@ int sc_game_init(SCGame *game, const SCLevel *level)
             game->bonus_count = c_bonus;
             game->moving_count = c_moving;
             game->tramp_count = c_tramp;
+            game->garbage_count = c_garbage;
         }
         /* Bucket the compact solid list by 4-unit X columns for bullets. */
         if (game->solid_count > 0) {
@@ -2730,6 +2944,7 @@ void sc_game_free(SCGame *game)
     free(game->bonus_ids);
     free(game->moving_ids);
     free(game->tramp_ids);
+    free(game->garbage_ids);
     free(game->enemies);
     memset(game, 0, sizeof(*game));
 }
@@ -2761,6 +2976,11 @@ void sc_game_reset(SCGame *game)
     game->portal_age = 0;
     memset(game->bursts, 0, sizeof(game->bursts));
     game->next_burst = 0;
+    memset(game->garbage_fx, 0, sizeof(game->garbage_fx));
+    game->next_garbage_fx = 0;
+    memset(game->score_popups, 0, sizeof(game->score_popups));
+    game->next_score_popup = 0;
+    game->garbage_seed = 0x2545f491u;
     game->jump_sound = game->hurt_sound = 0;
     game->monster_voice_delay = 0.5f;
     game->next_voice_enemy = 0;
@@ -3489,6 +3709,7 @@ void sc_game_update_ex(SCGame *game, const SCLevel *level, float dt,
 
     update_reanimating_bonuses(game, level, dt);
     collect_and_check_exit(game, level, dt);
+    update_garbage_effects(game, level, dt);
     update_task(game);
     update_guillotines(game, level, dt);
     update_clouds_and_trees(game, level, dt);

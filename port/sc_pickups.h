@@ -12,6 +12,14 @@ static const char *const sc_pickups[] = {
 #define SC_PICKUP_CELL 26
 #define SC_PICKUP_COLS (512 / SC_PICKUP_CELL)
 
+/* sprites/garbage.4444 layout (256x256, built by tools/build_pickups.py):
+   3 flower cells of 128x128 at (0,0),(128,0),(0,128) for barrel/bag/box,
+   then four 64x64 particle cells in the bottom-right 128x128 quadrant:
+   dust cloud (particles.tga frame 25) and petals (frames 24,16,12). */
+#define SC_GARBAGE_TEX_SIZE 256
+#define SC_GARBAGE_FLOWER_CELL 128
+#define SC_GARBAGE_PARTICLE_CELL 64
+
 static inline int sc_pickup_index(const char *name)
 {
     for (int i = 0; i < SC_PICKUP_COUNT; i++)
