@@ -95,7 +95,8 @@ typedef struct {
     float gravity;             /* units/s^2 on vy */
     float alpha0, alpha1;
     unsigned int rgb;
-    unsigned char frame;       /* 0 dust, 1..3 petals for subtype 0..2 */
+    unsigned char frame;       /* sheet 0: 0 dust, 1..3 petals; sheet 1: cloud tile */
+    unsigned char sheet;       /* 0 garbage.4444, 1 effects.4444 */
     int active;
 } SCGarbageFx;
 #define SC_SCORE_POPUPS 8
@@ -125,7 +126,11 @@ typedef struct {
 
 typedef struct {
     int layer, step;
-    float left, right, top, bottom, x, time;
+    int cloud_index;           /* cloud1 object that owns this discharge */
+    float left, right;         /* intersection span of cloud and linked target */
+    float top, top_x;          /* CPers/compositing lightning start (cloud side) */
+    float bottom, x;           /* hit point at the linked target's centre */
+    float time;
 } SCLightning;
 
 /* Runtime ping-pong state for a moving level object. */
@@ -142,6 +147,7 @@ typedef struct {
     /* --- gameplay-audit additions, per level object --- */
     int used;             /* garbage stomped / checkpoint triggered / secret found */
     int hidden;           /* secret objects stay invisible (see sc_game_init) */
+    int cloud_tick;       /* CCloudObj.iauxvar 0..4: pass-through puff cadence */
     float obj_time;       /* garbage bloom age (0..1 s), guillotine/checkpoint timer */
     float strike_time;    /* guillotine: > 0 while the blade sweeps down */
     float tramp_time;     /* CLevelObj.DrawTrampo: pressed anim timer (300 ms) */
@@ -240,6 +246,7 @@ typedef struct {
     int next_voice_enemy;
     unsigned long long sound_events; /* one bit per distinct effect this frame */
     unsigned char jump_sound, hurt_sound;
+    float spark_time;            /* CMainHero.sparkstime: 2 s sparks after a lightning hit */
     int exit_sound_played;
     float portal_age;
     int ground_grid_collision;   /* 1 = synthetic levels: the tile grid is the floor */

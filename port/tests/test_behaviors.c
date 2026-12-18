@@ -581,6 +581,14 @@ static void test_spider_thread(void)
     printf("spider thread/swing/spider2 OK\n");
 }
 
+static int cloud_fx_count(const SCGame *game)
+{
+    int i, n = 0;
+    for (i = 0; i < SC_MAX_GARBAGE_FX; ++i)
+        if (game->garbage_fx[i].active && game->garbage_fx[i].sheet == 1) n++;
+    return n;
+}
+
 static void test_cloud_lightning(void)
 {
     SCLevel level; SCLevelObject objects[3]; SCGame game;
@@ -593,20 +601,65 @@ static void test_cloud_lightning(void)
         game.x = 34; game.y = 4; game.on_ground = 1;
         sc_game_update(&game, &level, DT, 0, 0, 1, 0);
         assert(game.vy > 0);
-        for (int i = 0; i < 120 && !game.on_ground; ++i)
+        int landed = 0;
+        for (int i = 0; i < 120; ++i) {
+            int before = cloud_fx_count(&game);
             sc_game_update(&game, &level, DT, 0, 0, 0, 0);
-        assert(game.on_ground && game.support_object == 1);
-        assert(fabsf(game.y - 11.8f) < 0.001f);
-        sc_game_update(&game, &level, DT, 0, 0, 1, 0);
-        assert(!game.on_ground && game.vy > 0);
+            if (game.on_ground) {
+                /* Original cloud obstacles do not snap the hero to the
+                   lowered top; landing stays inside the cloud band. */
+                assert(game.support_object == 1);
+                assert(game.y <= 11.8001f && game.y > 11.5f);
+                assert(cloud_fx_count(&game) >= before + 3);
+                landed = 1;
+                break;
+            }
+        }
+        assert(landed);
+        /* CCloudObj.Physics forcedmove: standing in the cloud sinks
+           0.02 units per 60 Hz tick; jumping ignores the drag. */
+        {
+            float before_y = game.y;
+            sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+            assert(game.on_ground && game.support_object == 1);
+            assert(fabsf((before_y - game.y) - 0.02f) < 0.001f);
+            before_y = game.y;
+            sc_game_update(&game, &level, DT, 0, 0, 1, 0);
+            assert(!game.on_ground && game.vy > 0.0f && game.y > before_y);
+        }
+        /* Pass-through puffs: one particle per fifth tick while the feet
+           are inside the raw cloud rect and the hero is not standing. */
+        sc_game_reset(&game);
+        assert(cloud_fx_count(&game) == 0);
+        game.x = 34; game.y = 11.0f; game.vy = 8.0f;
+        game.on_ground = 0; game.support_object = -1;
+        for (int i = 0; i < 5; ++i) {
+            int before = cloud_fx_count(&game);
+            sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+            assert(cloud_fx_count(&game) == before + (i == 0 ? 1 : 0));
+        }
+        assert(game.platforms[1].cloud_tick == 0);
+
+        /* Lightning cycle: cloud1 strikes its linked platform after
+           0.8 s and damages 30 on overlap; cloud2 is inert. */
         sc_game_reset(&game);
         game.x = 30; game.y = 4; game.on_ground = 1;
-        for (int i = 0; i < 50; ++i)
+        int heard = 0;
+        for (int i = 0; i < 50; ++i) {
             sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+            if (game.sound_events & SC_EVENT(LIGHTNING)) heard = 1;
+        }
         if (storm) {
             assert(game.bolts[0].time >= 0.8f && game.bolts[0].x == 30);
+            assert(game.bolts[0].top_x >= game.bolts[0].left &&
+                   game.bolts[0].top_x <= game.bolts[0].right);
             assert(game.health < SC_PLAYER_MAX_HEALTH);
-        } else assert(game.health == SC_PLAYER_MAX_HEALTH);
+            assert(game.spark_time > 0.0f);
+            assert(heard);
+        } else {
+            assert(game.health == SC_PLAYER_MAX_HEALTH);
+            assert(!heard);
+        }
         sc_game_free(&game);
     }
     printf("cloud lightning OK\n");

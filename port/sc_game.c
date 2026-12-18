@@ -1519,6 +1519,7 @@ static void hero_die(SCGame *game)
     game->support_object = -1;
     game->health = SC_PLAYER_MAX_HEALTH;
     game->hurt_timer = PLAYER_START_HARMLESS;
+    game->spark_time = 0.0f;
     game->megajump_timer = 0.0f;
     game->hypershoes_timer = 0.0f;
     game->shield_timer = 0.0f;
@@ -1857,29 +1858,47 @@ static void update_projectiles(SCGame *game, const SCLevel *level, float dt)
     }
 }
 
-/* CCloudObj.Init links a storm cloud to the nearest static platform
- * or cloud below its centre. Only the overlapping span can be struck. */
+static float garbage_rand(SCGame *game);
+static float garbage_srand(SCGame *game);
+static void garbage_fx_add(SCGame *game, unsigned char sheet, unsigned char frame,
+                           float x, float y, float vx, float vy,
+                           float size0, float size1, float life,
+                           float rot, float drot, float gravity,
+                           float alpha0, float alpha1, unsigned int rgb);
+static void cloud_fx_burst(SCGame *game, float x, float y, int tile, int count);
+
+/* CCloudObj.Init links a storm cloud to the nearest objID 0 platform
+ * (or objID 2 cloud) below its centre containing its x; only the
+ * overlapping span can be struck. */
 static void link_cloud(SCGame *game, const SCLevel *level, int index)
 {
     const SCLevelObject *cloud = &level->objects[index];
     const float *r = cloud->rect;
     float cx = (r[0] + r[2]) * 0.5f, cy = (r[1] + r[3]) * 0.5f;
-    const float *target = NULL;
+    const SCLevelObject *target = NULL;
+    float target_top = -1e30f;
     int i;
     for (i = 0; i < level->object_count; ++i) {
         const SCLevelObject *o = &level->objects[i];
         const float *t = o->rect;
-        if (i == index || cx < t[0] || cx > t[2] || t[1] > cy) continue;
-        if (!is_cloud(o->name) && strncmp(o->name, "platform", 8) && !is_ice(o->name)) continue;
-        if (!target || t[1] > target[1]) target = t;
+        float left = fminf(t[0], t[2]), right = fmaxf(t[0], t[2]);
+        float top = fmaxf(t[1], t[3]);
+        if (i == index || cx < left || cx > right || top > cy) continue;
+        if (!is_cloud(o->name) && strncmp(o->name, "platform", 8) &&
+            !is_ice(o->name)) continue;
+        if (!target || top > target_top) { target = o; target_top = top; }
     }
     if (target) {
         SCLightning *bolt = &game->bolts[game->bolt_count++];
+        const float *t = target->rect;
         bolt->layer = cloud->draw_layer;
-        bolt->left = fmaxf(r[0], target[0]);
-        bolt->right = fminf(r[2], target[2]);
+        bolt->cloud_index = index;
+        bolt->left = fmaxf(fminf(r[0], r[2]), fminf(t[0], t[2]));
+        bolt->right = fminf(fmaxf(r[0], r[2]), fmaxf(t[0], t[2]));
         bolt->top = cy;
-        bolt->bottom = (target[1] + target[3]) * 0.5f;
+        bolt->top_x = cx;
+        bolt->bottom = (fminf(t[1], t[3]) + fmaxf(t[1], t[3])) * 0.5f;
+        bolt->x = bolt->left;
     }
 }
 
@@ -1890,20 +1909,47 @@ static void update_clouds_and_trees(SCGame *game, const SCLevel *level, float dt
                 level->object_count : game->object_count;
     for (i = 0; i < game->bolt_count; ++i) {
         SCLightning *bolt = &game->bolts[i];
+        const SCLevelObject *cloud =
+            (bolt->cloud_index >= 0 && bolt->cloud_index < level->object_count)
+            ? &level->objects[bolt->cloud_index] : NULL;
         float prev = bolt->time;
         bolt->time += dt;
         if (bolt->time >= 1.3f) bolt->time -= 1.3f;
         if (bolt->time < 0.8f) continue;
         if (prev < 0.8f) {
-            bolt->x = bolt->left + (bolt->right - bolt->left) * bolt->step / 3.0f;
+            bolt->x = bolt->left + (bolt->right - bolt->left) *
+                     ((float)bolt->step / 3.0f);
+            {
+                float sign = garbage_rand(game) < 0.5f ? -1.0f : 1.0f;
+                float tx = bolt->x + sign * 1.5f * garbage_rand(game);
+                if (tx < bolt->left) tx = bolt->left;
+                if (tx > bolt->right) tx = bolt->right;
+                bolt->top_x = tx;
+            }
             bolt->step = (bolt->step + 1) % 4;
-            if (fabsf(game->x - bolt->x) < 18 && fabsf(game->y - bolt->bottom) < 12)
-                game->sound_events |= SC_EVENT(LIGHTNING);
+            if (cloud) {
+                const float *r = cloud->rect;
+                float cl = fminf(r[0], r[2]), cr = fmaxf(r[0], r[2]);
+                float cb = fminf(r[1], r[3]), ct = fmaxf(r[1], r[3]);
+                /* CCloudObj.b_offscreen: cloud rect expanded by 3 does
+                   not touch the viewport.  The camera follows the hero;
+                   18 x 11 units covers the 480x272 view plus margin. */
+                if (cr + 3.0f >= game->x - 18.0f && cl - 3.0f <= game->x + 18.0f &&
+                    ct + 3.0f >= game->y - 11.0f && cb - 3.0f <= game->y + 11.0f)
+                    game->sound_events |= SC_EVENT(LIGHTNING);
+            }
         }
+        /* CCloudObj.Physics: rc = light2 + (0, hero_h/2), width =
+           hero_width*0.6, height = hero_h; touch hero.bound_rect and
+           hero.punishtime <= 0.  Port halves: half width = 1.0,
+           so the overlap reach is (1.0 + 0.6) = 1.6. */
         if (fabsf(game->x - bolt->x) <= 1.6f * SC_PLAYER_HALF_WIDTH &&
             game->y <= bolt->bottom + SC_PLAYER_HEIGHT &&
-            game->y + SC_PLAYER_HEIGHT >= bolt->bottom)
+            game->y + SC_PLAYER_HEIGHT >= bolt->bottom &&
+            game->hurt_timer <= 0.0f && game->shield_timer <= 0.0f) {
+            game->spark_time = 2.0f;
             punish_hero(game, 30);
+        }
     }
     if (!game->platforms) return;
     {
@@ -1913,20 +1959,53 @@ static void update_clouds_and_trees(SCGame *game, const SCLevel *level, float dt
             const SCLevelObject *obj = &level->objects[oi];
             SCGamePlatform *pl = &game->platforms[oi];
             if (obj_role_has(game, obj, oi, ROLE_CLOUD, is_cloud)) {
+                float left = fminf(obj->rect[0], obj->rect[2]);
+                float right = fmaxf(obj->rect[0], obj->rect[2]);
                 float bottom = fminf(obj->rect[1], obj->rect[3]);
                 float top = fmaxf(obj->rect[1], obj->rect[3]);
-                /* rain push: drifting through the cloud drags the hero down */
-                if (!game->on_ground && game->vy <= 0.0f &&
-                    game->x >= fminf(obj->rect[0], obj->rect[2]) &&
-                    game->x <= fmaxf(obj->rect[0], obj->rect[2]) &&
-                    game->y + SC_PLAYER_HEIGHT * 0.5f >= bottom &&
-                    game->y + SC_PLAYER_HEIGHT * 0.5f <= top)
-                    game->vy -= 6.0f * dt;
+                /* CCloudObj.Physics: while the feet are inside the raw
+                   cloud rect, every fifth tick emits one puff unless the
+                   hero is standing (BT_STAND). */
+                if (game->x >= left && game->x <= right &&
+                    game->y >= bottom && game->y <= top) {
+                    int standing = game->on_ground && game->input_idle;
+                    if (!standing && pl->cloud_tick == 0) {
+                        int tile = !strcmp(obj->name, "cloud1") ? 0 : 1;
+                        cloud_fx_burst(game, game->x, game->y, tile, 1);
+                    }
+                    pl->cloud_tick = (pl->cloud_tick + 1) % 5;
+                }
             } else if (obj_role_has(game, obj, oi, ROLE_FRUIT, is_fruit_tree)) {
                 if (pl->strike_time > 0.0f) pl->strike_time -= dt;
             }
         }
     }
+}
+
+/* Number of clouds whose raw rect touches the hero bound rect: each
+   CCloudObj.Physics adds forcedmove (0, -0.02) per 60 Hz frame, applied
+   to the hero on its next move. */
+static int cloud_overlap_count(const SCGame *game, const SCLevel *level)
+{
+    int k, n = game->cloudtree_ids ? game->cloudtree_count :
+                (level->object_count < game->object_count ?
+                 level->object_count : game->object_count);
+    int count = 0;
+    for (k = 0; k < n; k++) {
+        int oi = game->cloudtree_ids ? game->cloudtree_ids[k] : k;
+        const SCLevelObject *obj = &level->objects[oi];
+        float left, right, bottom, top;
+        if (!obj_role_has(game, obj, oi, ROLE_CLOUD, is_cloud)) continue;
+        left = fminf(obj->rect[0], obj->rect[2]);
+        right = fmaxf(obj->rect[0], obj->rect[2]);
+        bottom = fminf(obj->rect[1], obj->rect[3]);
+        top = fmaxf(obj->rect[1], obj->rect[3]);
+        if (game->x - SC_PLAYER_HALF_WIDTH < right &&
+            game->x + SC_PLAYER_HALF_WIDTH > left &&
+            game->y < top && game->y + SC_PLAYER_HEIGHT > bottom)
+            count++;
+    }
+    return count;
 }
 
 int sc_game_enemy_count(const SCGame *game)
@@ -1992,7 +2071,7 @@ static SCGarbageFx *garbage_fx_alloc(SCGame *game)
     return &game->garbage_fx[i];
 }
 
-static void garbage_fx_add(SCGame *game, unsigned char frame,
+static void garbage_fx_add(SCGame *game, unsigned char sheet, unsigned char frame,
                            float x, float y, float vx, float vy,
                            float size0, float size1, float life,
                            float rot, float drot, float gravity,
@@ -2000,9 +2079,30 @@ static void garbage_fx_add(SCGame *game, unsigned char frame,
 {
     SCGarbageFx *p = garbage_fx_alloc(game);
     *p = (SCGarbageFx){
-        x, y, vx, vy, 0.0f, life, size0, size1, rot, drot, gravity,
-        alpha0, alpha1, rgb, frame, 1
+        .x = x, .y = y, .vx = vx, .vy = vy, .age = 0.0f, .life = life,
+        .size0 = size0, .size1 = size1, .rot = rot, .drot = drot,
+        .gravity = gravity, .alpha0 = alpha0, .alpha1 = alpha1,
+        .rgb = rgb, .frame = frame, .sheet = sheet, .active = 1
     };
+}
+
+/* Particles.AddDynamicParticle(hero.position, 17, count, 22|43):
+   puff texture tile 0 (cloud1) or 1 (cloud2) in effects.4444. */
+static void cloud_fx_burst(SCGame *game, float x, float y, int tile, int count)
+{
+    int i;
+    for (i = 0; i < count; ++i) {
+        float size0 = 2.5f + garbage_rand(game) * 0.5f;
+        garbage_fx_add(game, 1, (unsigned char)(tile & 1),
+                       x + garbage_srand(game) * 0.5f,
+                       y + garbage_srand(game) * 0.5f,
+                       garbage_srand(game) * 1.0f,
+                       2.0f + garbage_rand(game) * 2.0f,
+                       size0, size0 * 0.5f, 1.5f,
+                       garbage_srand(game) * 3.14159265f,
+                       garbage_srand(game) * 1.7453293f,
+                       -2.5f, 1.0f, 0.0f, 0xffffffu);
+    }
 }
 
 /* CLevelObj.DrawGarbage: 1 - |(1-n)^2 * cos(4*pi*n^3)|. */
@@ -2032,7 +2132,7 @@ static void garbage_begin_crush(SCGame *game, const SCLevelObject *obj,
         float py = cy - h * 0.5f;
         for (i = 0; i < amount; ++i) {
             float size0 = 1.0f + garbage_rand(game) * 0.5f;
-            garbage_fx_add(game, 0, px, py,
+            garbage_fx_add(game, 0, 0, px, py,
                            garbage_srand(game) * 4.0f,
                            garbage_srand(game) * 2.0f,
                            size0, size0 + 1.0f, 0.75f,
@@ -2074,7 +2174,7 @@ static void garbage_emit_petals(SCGame *game, const SCLevelObject *obj,
             /* types 7/8: petals shrink from 0.6..0.7 to 0, lifetime 1.5 s,
                gravity -5 u/s^2. */
             float size0 = 0.6f + garbage_rand(game) * 0.1f;
-            garbage_fx_add(game, (unsigned char)(1 + subtype), x, y,
+            garbage_fx_add(game, 0, (unsigned char)(1 + subtype), x, y,
                            garbage_srand(game) * 2.0f,
                            3.0f + garbage_rand(game) * 1.0f,
                            size0, 0.0f, 1.5f,
@@ -2089,7 +2189,7 @@ static void garbage_emit_petals(SCGame *game, const SCLevelObject *obj,
                 ((unsigned int)(255.0f * garbage_rand(game)) << 16) |
                 ((unsigned int)(255.0f * garbage_rand(game)) << 8) |
                  (unsigned int)(255.0f * garbage_rand(game));
-            garbage_fx_add(game, 3, x + garbage_srand(game), y,
+            garbage_fx_add(game, 0, 3, x + garbage_srand(game), y,
                            garbage_srand(game) * 2.0f,
                            4.0f + garbage_rand(game) * 3.0f,
                            size0, size0, 1.5f,
@@ -2994,6 +3094,7 @@ void sc_game_reset(SCGame *game)
     game->support_object = -1;
     game->health = SC_PLAYER_MAX_HEALTH;
     game->hurt_timer = 0.0f;
+    game->spark_time = 0.0f;
     game->kills = 0;
     game->megajump_timer = 0.0f;
     game->hypershoes_timer = 0.0f;
@@ -3077,6 +3178,7 @@ void sc_game_reset(SCGame *game)
             platform->delta_y = 0.0f;
             platform->active = platform->start_active;
             platform->used = 0;
+            platform->cloud_tick = 0;
             platform->obj_time = 0.0f;
             platform->strike_time = 0.0f;
             platform->tramp_time = 0.0f;
@@ -3298,6 +3400,10 @@ static void move_vertical(SCGame *game, const SCLevel *level, float dt, float ol
 
     game->vy -= GRAVITY * dt;
     next_y = old_y + game->vy * dt;
+    if (game->vy <= 0.0f) {
+        int clouds = cloud_overlap_count(game, level);
+        if (clouds > 0) next_y -= 1.2f * (float)clouds * dt;
+    }
     col0 = world_column(game->x - SC_PLAYER_HALF_WIDTH + 0.02f);
     col1 = world_column(game->x + SC_PLAYER_HALF_WIDTH - 0.02f);
     game->on_ground = 0;
@@ -3380,6 +3486,45 @@ static void move_vertical(SCGame *game, const SCLevel *level, float dt, float ol
             right = fmaxf(rect[0], rect[2]);
             bottom = fminf(rect[1], rect[3]);
             top = fmaxf(rect[1], rect[3]);
+            if (obj_role_has(game, obj, i, ROLE_CLOUD, is_cloud)) {
+                /* SuperCowGame case 2: cloud obstacle top is lowered by
+                   10% and widened by 1 on each side.  CCloudObj does not
+                   snap the hero to its top: landing inside the band sets
+                   BT_STAND, standing sinks 0.02 units per 60 Hz frame
+                   (cloud rain forcedmove) and jumping ignores the drag. */
+                float ctop = top - 0.1f * (top - bottom);
+                if (game->x >= left - 1.0f && game->x <= right + 1.0f) {
+                    if (was_on_ground && game->support_object == i &&
+                        old_y <= ctop + 0.001f && old_y >= bottom - 0.001f) {
+                        float ny = old_y - 1.2f * dt;
+                        if (ny >= bottom - 0.0001f) {
+                            if (ny > landing_y + 0.001f) {
+                                landing_y = ny;
+                                landed_platform = i;
+                                landed_on_trampoline = 0;
+                                landed_on_garbage = 0;
+                            } else if (fabsf(ny - landing_y) <= 0.001f) {
+                                landed_platform = i;
+                            }
+                        }
+                        continue;
+                    }
+                    if (game->vy <= 0.0f &&
+                        next_y <= ctop + 0.001f && next_y >= bottom - 0.001f) {
+                        float land = next_y;
+                        if (land > ctop) land = ctop;
+                        if (land > landing_y + 0.001f) {
+                            landing_y = land;
+                            landed_platform = i;
+                            landed_on_trampoline = 0;
+                            landed_on_garbage = 0;
+                        } else if (fabsf(land - landing_y) <= 0.001f) {
+                            landed_platform = i;
+                        }
+                    }
+                }
+                continue;
+            }
             overlaps_x = game->x + SC_PLAYER_HALF_WIDTH > left &&
                          game->x - SC_PLAYER_HALF_WIDTH < right;
             /* Xbox SuperCowGame case 24 offsets the obstacle, leaving
@@ -3387,12 +3532,6 @@ static void move_vertical(SCGame *game, const SCLevel *level, float dt, float ol
             if (strcmp(obj->name, "bridge") == 0) {
                 top -= 1.2f;
                 bottom -= 1.2f;
-            }
-            if (obj_role_has(game, obj, i, ROLE_CLOUD, is_cloud)) {
-                /* SuperCowGame case 2 tests the feet against a wider,
-                 * slightly lowered obstacle, leaving the artwork intact. */
-                top -= 0.1f * (top - bottom);
-                overlaps_x = game->x >= left - 1.0f && game->x <= right + 1.0f;
             }
             if (overlaps_x &&
                 ((old_y + 0.001f >= top && next_y <= top + 0.001f) ||
@@ -3471,6 +3610,13 @@ static void move_vertical(SCGame *game, const SCLevel *level, float dt, float ol
                 game->vy = 0.0f;
                 game->on_ground = 1;
                 game->support_object = landed_platform;
+                if (!was_on_ground && landed_platform >= 0 &&
+                    is_cloud(level->objects[landed_platform].name)) {
+                    /* CCloudObj.Touch: landing on a cloud puffs 3 particles. */
+                    int tile = !strcmp(level->objects[landed_platform].name, "cloud1")
+                               ? 0 : 1;
+                    cloud_fx_burst(game, game->x, game->y, tile, 3);
+                }
                 if (landed_platform >= 0 && landed_platform < game->object_count &&
                     game->platforms && game->platforms[landed_platform].activate_on_touch)
                     game->platforms[landed_platform].active = 1;
@@ -3594,6 +3740,7 @@ void sc_game_update_ex(SCGame *game, const SCLevel *level, float dt,
     if (dt < 0.0f) dt = 0.0f;
     if (dt > 0.05f) dt = 0.05f;
     if (game->hurt_timer > 0.0f) game->hurt_timer -= dt;
+    if (game->spark_time > 0.0f) game->spark_time -= dt;
     if (game->megajump_timer > 0.0f) game->megajump_timer -= dt;
     if (game->hypershoes_timer > 0.0f) game->hypershoes_timer -= dt;
     if (game->shield_timer > 0.0f) game->shield_timer -= dt;

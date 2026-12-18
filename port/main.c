@@ -303,6 +303,10 @@ typedef struct {
     float x, y, z;
 } TVertexC;
 static TVertexC garbage_fx_tverts[SC_MAX_GARBAGE_FX * 6] __attribute__((aligned(16)));
+/* Cloud puffs (particles.tga frames 22/43) live in effects.4444; keep
+   their own batch so the garbage atlas and the cloud atlas never share
+   one GE draw call. */
+static TVertexC cloud_fx_tverts[SC_MAX_GARBAGE_FX * 6] __attribute__((aligned(16)));
 
 typedef struct {
     SCTex tex;
@@ -2994,7 +2998,7 @@ static void classify_level_objects(void)
              obj_sprite_off[SC_LEVEL_LAYERS] - obj_sprite_off[0]);
 }
 
-static void draw_coins(void)
+static void draw_coins(int layer)
 {
     int counts[3] = {0,0,0};
     int i, type, k;
@@ -3008,6 +3012,7 @@ static void draw_coins(void)
         i = obj_list[k];
         SCLevelObject *obj;
         float left, right, bottom, top;
+        if (obj_layer[i] != layer) continue;
         float sx0, sy0, sx1, sy1;
         unsigned int anim_frame;
         float u0, v0;
@@ -3389,7 +3394,8 @@ static int push_rotated_sprite(TVertex *buf, int cap, int n, float wx, float wy,
     return n + 6;
 }
 
-static int push_rotated_fx(int n, float wx, float wy, float size, float angle,
+static int push_rotated_fx(TVertexC *buf, int n, float wx, float wy,
+                           float size, float angle,
                            float ul, float vt, float ur, float vb,
                            unsigned int color)
 {
@@ -3410,7 +3416,7 @@ static int push_rotated_fx(int n, float wx, float wy, float size, float angle,
     }
     for (k = 0; k < 6; ++k) {
         int q = order[k];
-        TVertexC *v = &garbage_fx_tverts[n + k];
+        TVertexC *v = &buf[n + k];
         v->u = (q == 1 || q == 2) ? ur : ul;
         v->v = (q == 2 || q == 3) ? vt : vb;
         v->color = color;
@@ -3549,10 +3555,27 @@ static void draw_garbage_effects(int layer)
     }
 }
 
+static void draw_fx_batch(TVertexC *buf, int n, const SCTex *tex)
+{
+    if (n <= 0 || !tex || !tex->data) return;
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+    sceGuTexMode(tex->psm, 0, 0, tex->swizzled ? GU_TRUE : GU_FALSE);
+    sceGuTexImage(0, tex->w, tex->h, tex->bufw, tex->data);
+    sceKernelDcacheWritebackRange(buf, (unsigned int)n * sizeof(*buf));
+    sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 |
+                    GU_VERTEX_32BITF | GU_TRANSFORM_3D, n, 0, buf);
+    sceGuDisable(GU_BLEND);
+    sceGuDisable(GU_TEXTURE_2D);
+}
+
 static void draw_garbage_particles(void)
 {
-    int i, n = 0;
-    if (!garbage_tex.data) return;
+    int i, ng = 0, nc = 0;
+    if (!garbage_tex.data && !effects_tex.data) return;
     for (i = 0; i < SC_MAX_GARBAGE_FX; ++i) {
         const SCGarbageFx *p = &game.garbage_fx[i];
         float t, size, alpha, ul, ur, vt, vb;
@@ -3566,34 +3589,35 @@ static void draw_garbage_particles(void)
         size = p->size0 * (1.0f - t) + p->size1 * t;
         alpha = p->alpha0 * (1.0f - t) + p->alpha1 * t;
         if (size <= 0.01f || alpha <= 0.003f) continue;
-        cell = p->frame & 3;
-        x0 = 128.0f + (float)(cell & 1) * 64.0f;
-        y0 = 128.0f + (float)(cell >> 1) * 64.0f;
-        ul = (x0 + 0.5f) / 256.0f;
-        ur = (x0 + 63.5f) / 256.0f;
-        vt = (y0 + 0.5f) / 256.0f;
-        vb = (y0 + 63.5f) / 256.0f;
         rgb = p->rgb;
         color = ABGR((int)((rgb >> 16) & 255u), (int)((rgb >> 8) & 255u),
                      (int)(rgb & 255u), (int)(alpha * 255.0f + 0.5f));
-        n = push_rotated_fx(n, p->x, p->y, size, p->rot,
-                            ul, vt, ur, vb, color);
+        if (p->sheet == 1) {
+            if (!effects_tex.data) continue;
+            cell = p->frame & 1;
+            x0 = (float)(cell & 1) * 64.0f;
+            y0 = 0.0f;
+            ul = (x0 + 0.5f) / (float)effects_tex.w;
+            ur = (x0 + 63.5f) / (float)effects_tex.w;
+            vt = (y0 + 0.5f) / (float)effects_tex.h;
+            vb = (y0 + 63.5f) / (float)effects_tex.h;
+            nc = push_rotated_fx(cloud_fx_tverts, nc, p->x, p->y,
+                                 size, p->rot, ul, vt, ur, vb, color);
+        } else {
+            if (!garbage_tex.data) continue;
+            cell = p->frame & 3;
+            x0 = 128.0f + (float)(cell & 1) * 64.0f;
+            y0 = 128.0f + (float)(cell >> 1) * 64.0f;
+            ul = (x0 + 0.5f) / (float)garbage_tex.w;
+            ur = (x0 + 63.5f) / (float)garbage_tex.w;
+            vt = (y0 + 0.5f) / (float)garbage_tex.h;
+            vb = (y0 + 63.5f) / (float)garbage_tex.h;
+            ng = push_rotated_fx(garbage_fx_tverts, ng, p->x, p->y,
+                                 size, p->rot, ul, vt, ur, vb, color);
+        }
     }
-    if (n <= 0) return;
-    sceGuEnable(GU_TEXTURE_2D);
-    sceGuEnable(GU_BLEND);
-    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
-    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
-    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
-    sceGuTexMode(garbage_tex.psm, 0, 0,
-                 garbage_tex.swizzled ? GU_TRUE : GU_FALSE);
-    sceGuTexImage(0, garbage_tex.w, garbage_tex.h,
-                  garbage_tex.bufw, garbage_tex.data);
-    sceKernelDcacheWritebackRange(garbage_fx_tverts, n * sizeof(*garbage_fx_tverts));
-    sceGumDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 |
-                    GU_VERTEX_32BITF | GU_TRANSFORM_3D, n, 0, garbage_fx_tverts);
-    sceGuDisable(GU_BLEND);
-    sceGuDisable(GU_TEXTURE_2D);
+    draw_fx_batch(garbage_fx_tverts, ng, &garbage_tex);
+    draw_fx_batch(cloud_fx_tverts, nc, &effects_tex);
 }
 
 static void draw_scene_particles(int layer)
@@ -3661,6 +3685,26 @@ static void draw_scene_particles(int layer)
                         s->color | ABGR(0,0,0,255*(1-p)));
             }
         }
+        if (game.spark_time > 0.0f) {
+            /* CMainHero.Draw sparkstime ring after a lightning hit. */
+            float frac = 1.0f - game.spark_time / 2.0f;
+            float ang0;
+            int alpha;
+            if (frac < 0.0f) frac = 0.0f;
+            if (frac > 1.0f) frac = 1.0f;
+            ang0 = frac * 12.0f * 3.14159265f;
+            alpha = (int)(255.0f * frac);
+            for (int j = 0; j < 12; ++j) {
+                float a = ang0 + (float)j;
+                float r = (0.6f + 0.03f * (float)j) * z;
+                float x, y;
+                world_to_screen(game.x + sinf(a) * (0.6f + 0.03f * (float)j),
+                                game.y + 3.8f + 0.1f * (float)j +
+                                cosf(a) * (0.6f + 0.03f * (float)j), &x, &y);
+                fx_star(&b, x, y, 2.2f + r * 0.05f,
+                        ABGR(255, 240, 160, alpha));
+            }
+        }
         if (game.shield_timer>0 || game.megajump_timer>0 || game.hypershoes_timer>0) {
             float x,y;
             world_to_screen(game.x,game.y+SC_PLAYER_HEIGHT/2,&x,&y);
@@ -3683,39 +3727,115 @@ static void draw_scene_particles(int layer)
     if (layer == 0) draw_garbage_particles();
 }
 
-static void draw_lightning(int layer)
+/* CoolDraw.AddLightning/DrawLightning + CCloudObj.Draw: a wide cyan
+   glow pass and a thin warm core from the cloud (top_x, top) to the
+   linked target (x, bottom), drawn over the whole world, plus the
+   yellow impact spark at light2. */
+static void draw_lightning(void)
 {
     for (int i = 0; i < game.bolt_count; ++i) {
         const SCLightning *bolt = &game.bolts[i];
-        float x, y, end_y, fade;
-        if (bolt->layer != layer || bolt->time < 0.8f) continue;
-        world_to_screen(bolt->x, bolt->top, &x, &y);
-        end_y = y + (bolt->top - bolt->bottom) * cam_zoom;
-        if (x < -20 || x > SCR_WIDTH + 20 || end_y < 0 || y > SCR_HEIGHT || end_y <= y)
-            continue;
-        fade = sinf((bolt->time - 0.8f) * 6.2831853f);
-        int segments = (int)fminf(64, 3 + (end_y - y) / 12);
+        float sx0, sy0, sx1, sy1, dx, dy, len, nx, ny, fade;
+        int segs, points, j;
+        float px[101], py[101];
+        unsigned int seed;
+        if (bolt->time < 0.8f) continue;
+        fade = sinf((bolt->time - 0.8f) / 0.5f * 3.14159265f);
+        if (fade < 0.0f) fade = 0.0f;
+        if (fade > 1.0f) fade = 1.0f;
+        if (fade <= 0.001f) continue;
+        world_to_screen(bolt->top_x, bolt->top, &sx0, &sy0);
+        world_to_screen(bolt->x, bolt->bottom, &sx1, &sy1);
+        dx = sx1 - sx0;
+        dy = sy1 - sy0;
+        len = sqrtf(dx * dx + dy * dy);
+        if (len < 0.5f) continue;
+        {
+            float margin = 2.5f * cam_zoom + 8.0f;
+            if ((sx0 + margin < 0 && sx1 + margin < 0) ||
+                (sx0 - margin > SCR_WIDTH && sx1 - margin > SCR_WIDTH) ||
+                (sy0 + margin < 0 && sy1 + margin < 0) ||
+                (sy0 - margin > SCR_HEIGHT && sy1 - margin > SCR_HEIGHT))
+                continue;
+        }
+        segs = (int)(len / fmaxf(1.0f, 1.5f * cam_zoom));
+        if (segs < 1) segs = 1;
+        if (segs > 100) segs = 100;
+        points = segs + 1;
+        px[0] = sx0; py[0] = sy0;
+        px[segs] = sx1; py[segs] = sy1;
+        nx = -dy / len;
+        ny = dx / len;
+        seed = (unsigned int)(bolt->time * 997.0f) + 71u * (unsigned int)i + 19u;
+        for (j = 1; j < segs; ++j) {
+            float u = (float)j / (float)segs;
+            float dev;
+            seed = seed * 1664525u + 1013904223u;
+            dev = ((float)(seed & 0xffffu) / 32767.5f - 1.0f) * cam_zoom;
+            px[j] = sx0 + dx * u + nx * dev;
+            py[j] = sy0 + dy * u + ny * dev;
+        }
         sceGuDisable(GU_TEXTURE_2D);
         sceGuEnable(GU_BLEND);
         sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
-        /* Both strips use the same jagged path and exact impact point. */
-        for (int core = 0; core < 2; ++core) {
-            unsigned seed = (unsigned)(bolt->time * 24) + 71u * i;
-            unsigned color = core ? ABGR(255,255,245,80 + 175 * fade)
-                                  : ABGR(85,184,255,35 + 100 * fade);
-            float width = core ? 1.4f : 5.5f;
-            int count = 2 * (segments + 1);
-            CVertex *v = sceGuGetMemory(count * sizeof(*v));
-            for (int j = 0; j <= segments; ++j) {
-                seed = seed * 1664525u + 1013904223u;
-                float px = x + ((j && j < segments) ? (int)(seed >> 28) - 7 : 0);
-                float py = y + (end_y - y) * j / segments;
-                v[2*j] = (CVertex){color, px - width, py, 0};
-                v[2*j+1] = (CVertex){color, px + width, py, 0};
+        for (int pass = 0; pass < 2; ++pass) {
+            int outer = pass == 0;
+            float half = (outer ? 1.8f : 0.1f) * cam_zoom;
+            unsigned int color = outer
+                ? ABGR(0, 255, 255, (int)(fade * 55.0f + 0.5f))
+                : ABGR(255, 155, 155, (int)(fade * 155.0f + 0.5f));
+            CVertex *v = sceGuGetMemory((unsigned int)(points * 2) * sizeof(*v));
+            if (!v) continue;
+            for (j = 0; j < points; ++j) {
+                float tx, ty, tl, ox, oy;
+                if (j == 0) { tx = px[1] - px[0]; ty = py[1] - py[0]; }
+                else if (j == segs) { tx = px[segs] - px[segs-1]; ty = py[segs] - py[segs-1]; }
+                else { tx = px[j+1] - px[j-1]; ty = py[j+1] - py[j-1]; }
+                tl = sqrtf(tx * tx + ty * ty);
+                if (tl < 0.0001f) { tx = 0.0f; ty = 1.0f; tl = 1.0f; }
+                ox = -ty / tl * half;
+                oy = tx / tl * half;
+                v[2*j] = (CVertex){color, px[j] - ox, py[j] - oy, 0.0f};
+                v[2*j+1] = (CVertex){color, px[j] + ox, py[j] + oy, 0.0f};
             }
-            sceKernelDcacheWritebackRange(v, count * sizeof(*v));
-            sceGumDrawArray(GU_TRIANGLE_STRIP, GU_COLOR_8888 | GU_VERTEX_32BITF |
-                            GU_TRANSFORM_3D, count, 0, v);
+            sceKernelDcacheWritebackRange(v, (unsigned int)(points * 2) * sizeof(*v));
+            sceGumDrawArray(GU_TRIANGLE_STRIP,
+                            GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
+                            points * 2, 0, v);
+        }
+        if (garbage_tex.data) {
+            /* Particles.AddParticle(light2, 0, 3.5, yellow, blend 4, 15). */
+            float cx, cy, r = 3.5f * cam_zoom * 0.5f;
+            TVertexC *v;
+            world_to_screen(bolt->x, bolt->bottom, &cx, &cy);
+            v = sceGuGetMemory(6 * sizeof(*v));
+            if (v) {
+                float u0 = (128.0f + 0.5f) / (float)garbage_tex.w;
+                float u1 = (128.0f + 63.5f) / (float)garbage_tex.w;
+                float v0 = 0.5f / (float)garbage_tex.h;
+                float v1 = 63.5f / (float)garbage_tex.h;
+                unsigned int color = ABGR(255, 255, 0, (int)(fade * 75.0f + 0.5f));
+                v[0] = (TVertexC){u0, v1, color, cx - r, cy - r, 0.0f};
+                v[1] = (TVertexC){u1, v1, color, cx + r, cy - r, 0.0f};
+                v[2] = (TVertexC){u1, v0, color, cx + r, cy + r, 0.0f};
+                v[3] = (TVertexC){u0, v1, color, cx - r, cy - r, 0.0f};
+                v[4] = (TVertexC){u1, v0, color, cx + r, cy + r, 0.0f};
+                v[5] = (TVertexC){u0, v0, color, cx - r, cy + r, 0.0f};
+                sceGuEnable(GU_TEXTURE_2D);
+                sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+                sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+                sceGuTexMode(garbage_tex.psm, 0, 0,
+                             garbage_tex.swizzled ? GU_TRUE : GU_FALSE);
+                sceGuTexImage(0, garbage_tex.w, garbage_tex.h,
+                              garbage_tex.bufw, garbage_tex.data);
+                sceKernelDcacheWritebackRange(v, 6 * sizeof(*v));
+                sceGumDrawArray(GU_TRIANGLES,
+                                GU_TEXTURE_32BITF | GU_COLOR_8888 |
+                                GU_VERTEX_32BITF | GU_TRANSFORM_3D,
+                                6, 0, v);
+                sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+                sceGuDisable(GU_TEXTURE_2D);
+            }
         }
         sceGuDisable(GU_BLEND);
     }
@@ -4215,13 +4335,19 @@ static void draw_enemies(void)
 
 }
 
-static void draw_projectiles(void)
+static void draw_projectiles(int weapons)
 {
-    /* Falling bonuses share the same world coordinates as their collision checks. */
-    static const int kinds[] = { SC_PROJECTILE_COIN, SC_PROJECTILE_FRUIT,
-                                 SC_PROJECTILE_CABBAGE, SC_PROJECTILE_RETORT,
-                                 SC_PROJECTILE_EGG };
-    for (unsigned k = 0; k < sizeof(kinds)/sizeof(kinds[0]); ++k) {
+    /* SuperCowGame.DrawGame: Bonus.DrawBonuses() (coins/fruit) is drawn
+       between DrawCharacters and plane 0; Weapons.DrawBullets() (cabbage,
+       retort, egg) is drawn after plane 0. */
+    static const int bonus_kinds[] = { SC_PROJECTILE_COIN,
+                                       SC_PROJECTILE_FRUIT };
+    static const int weapon_kinds[] = { SC_PROJECTILE_CABBAGE,
+                                        SC_PROJECTILE_RETORT,
+                                        SC_PROJECTILE_EGG };
+    const int *kinds = weapons ? weapon_kinds : bonus_kinds;
+    int kind_count = weapons ? 3 : 2;
+    for (int k = 0; k < kind_count; ++k) {
         int kind = kinds[k];
         int boss = kind == SC_PROJECTILE_CABBAGE || kind == SC_PROJECTILE_RETORT;
         int n = 0;
@@ -7628,9 +7754,27 @@ static void draw_level_world(unsigned int frame)
             cam_y *= plane_scale[layer];
         }
         if (layer == 0) {
+            /* SuperCowGame.DrawLevelObjects2: planes 5..1, then
+               DrawCharacters() (hero first, then monsters), then
+               Bonus.DrawBonuses(), then plane 0.  The cow therefore
+               belongs behind the foreground plane 0, not over it. */
+            if (cow_ok) {
+                sceGuClear(GU_DEPTH_BUFFER_BIT);
+                draw_cow();
+            } else {
+                int pn = build_player(0);
+                if (pn > 0) {
+                    sceKernelDcacheWritebackRange(verts,
+                        (unsigned int)pn * sizeof(*verts));
+                    sceGumDrawArray(GU_TRIANGLES,
+                        GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
+                        pn, 0, verts);
+                }
+            }
+            SC_PROF_NOW(prof_t1); prof_chr += prof_t1 - prof_t0; prof_t0 = prof_t1;
             draw_enemies();
             SC_PROF_NOW(prof_t1); prof_chr += prof_t1 - prof_t0; prof_t0 = prof_t1;
-            draw_coins();
+            draw_projectiles(0);
             SC_PROF_NOW(prof_t1); prof_obj += prof_t1 - prof_t0; prof_t0 = prof_t1;
         }
         draw_ground_textured(layer);
@@ -7640,15 +7784,14 @@ static void draw_level_world(unsigned int frame)
         else
             draw_platforms(layer, PLAT_ALL);
         draw_bridges(layer);
-        draw_lightning(layer);
         /* CLevelObj draws electricity behind the persistent portal frame. */
         draw_fire_and_exit(layer, 0);
         draw_level_sprite_layer(layer);
+        draw_coins(layer);
         draw_garbage_effects(layer);
         draw_effects(layer);
         draw_fire_and_exit(layer, 1);
         draw_scene_particles(layer);
-        if (layer == 0) draw_projectiles();
         /* Restore the port's plane-2 platform pass after plane 1: the
            stone staircase on 7-1 sits on plane 2 and must stay above
            the plane-1 dirt/foliage.  Exit-overlapping pieces were
@@ -7659,21 +7802,18 @@ static void draw_level_world(unsigned int frame)
         cam_y = saved_cam_y;
     }
     n = build_objects(n);
-    if (!cow_ok) n = build_player(n);
     if (n > 0) {
         sceKernelDcacheWritebackRange(verts, (unsigned int)n * sizeof(*verts));
         sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
                         n, 0, verts);
     }
     SC_PROF_NOW(prof_t1); prof_obj += prof_t1 - prof_t0; prof_t0 = prof_t1;
-    /* Keep the player visible across foreground scenery, including at the
-       apex of a jump. Start with fresh depth for the cow's own triangles
-       so earlier enemy meshes cannot punch holes in the player. */
-    if (cow_ok) {
-        sceGuClear(GU_DEPTH_BUFFER_BIT);
-        draw_cow();
-        SC_PROF_NOW(prof_t1); prof_chr += prof_t1 - prof_t0;
-    }
+    /* Weapons.DrawBullets() and CoolDraw.DrawLightning() follow plane 0
+       in SuperCowGame.DrawGame(), so bullets and bolts stay on top of
+       all level planes and characters. */
+    draw_projectiles(1);
+    draw_lightning();
+    SC_PROF_NOW(prof_t1); prof_obj += prof_t1 - prof_t0;
     SC_PROF_GE_SIGNAL(2);
     SC_PROF_SAMPLE(SC_PROF_DRAW_BG, prof_bg);
     SC_PROF_SAMPLE(SC_PROF_DRAW_GND, prof_gnd);

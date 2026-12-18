@@ -320,6 +320,15 @@ static void pt_run(const SCLevel *level, SCGame *game, PTReport *rep,
             }
         }
 
+        /* Target (key/trash) is below and nearly aligned: walk/drop toward
+           it instead of bunny-hopping. A storm/cloud above the ledge caught
+           the jump and kept the bot oscillating in 5/level01 once clouds
+           stopped being solid one-way platforms (CCloudObj sinks 0.02/frame). */
+        if (unstick_left <= 0 && have_target &&
+            target_y < game->y - 3.0f &&
+            fabsf(game->x - target_x) < 12.0f)
+            want_jump = 0;
+
         /* --- final approach: the exit only opens for a cow standing in it,
          * so stop hopping and dock in the trigger box. Only dock when the
          * hero's feet are near the exit box height - on a ledge above the

@@ -73,6 +73,8 @@ def build_garbage(dest):
     128x128 squares (the original stretches them to the garbage rect).
     Bottom-right quadrant: particles.tga frames 25,24,16,12 (dust and the
     three petal types used by types 3,7,8,9).
+    Top-right quadrant cell (128,0): particles.tga frame 15, the lightning
+    impact spark used by CCloudObj.Draw.
     """
     atlas = Image.new('RGBA', (SC_GARBAGE_FRAME, SC_GARBAGE_FRAME), (0, 0, 0, 0))
     for i, stem in enumerate(('sunflower1', 'romashka1', 'tomato1')):
@@ -85,6 +87,10 @@ def build_garbage(dest):
         x, y = frame % 8 * 64, frame // 8 * 64
         tile = particles.crop((x, y, x + 64, y + 64))
         atlas.paste(tile, (128 + (i & 1) * 64, 128 + (i >> 1) * 64))
+    # Top-right quadrant: particle frame 15 (CCloudObj lightning spark,
+    # Particles.AddParticle(light2, ..., num=15)), 64x64 at (128, 0).
+    x, y = 15 % 8 * 64, 15 // 8 * 64
+    atlas.paste(particles.crop((x, y, x + 64, y + 64)), (128, 0))
     write_raw4444_swizzled(dest, SC_GARBAGE_FRAME, SC_GARBAGE_FRAME,
                            atlas.tobytes())
 
