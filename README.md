@@ -1,5 +1,7 @@
 # SuperCow PSP — исходники порта и сборщик
 
+Лицензия: [MIT](LICENSE). Сторонние компоненты — см. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 Нативный порт **SuperCow** (оригинал — Nevosoft, PC / Xbox 360) на C и PSPSDK для PSP.
 
 **BUILD 128:** смерть и потеря жизни по оригиналу: 2-секундная `BT_DEATH`/`BT_DEATHFALL` пауза перед `RestartAfterLoseLife` или Game Over, респаун на чекпоинте с 3 с неуязвимости; анимированные посимвольные надписи `loselife` («Вы потеряли жизнь...») и `onemorelife`/`lastlife` («Но у вас есть еще!» / «ПОСЛЕДНЯЯ ЖИЗНЬ») из `Text.AddFunnyText` — вплытие, покачивание и исчезновение. Строки добавлены в `menu/menu.bin` (103 строки).
@@ -137,7 +139,8 @@ SuperCow и все её ассеты принадлежат правооблад
 распространяет игровые файлы. Используйте его только с легально приобретённой
 копией игры.
 
-Сторонние компоненты: `tools/lzx/` использует libmspack (LGPL, заголовки и исходники
-в `tools/lzx/mspack/`); `tools/extract_xbox360.py` основан на extract360.py
-(Rene Ladan, 2-clause BSD). Лицензия на собственный код порта в репозитории не
-задана — добавьте `LICENSE` перед публикацией, если выбранная лицензия нужна.
+Собственный код порта и инструментов распространяется по лицензии **MIT**
+(см. `LICENSE`). Сторонние компоненты сохраняют свои лицензии (подробности —
+в `THIRD_PARTY_NOTICES.md`): `tools/lzx/` использует libmspack (LGPL-2.1,
+полный текст в `tools/lzx/COPYING.LGPL-2.1`); `tools/extract_xbox360.py` основан
+на extract360.py (Rene Ladan, 2-clause BSD).
