@@ -17,6 +17,7 @@ def pack_sounds(source, dest):
     if not names or len(set(names)) != len(names):
         raise ValueError('invalid gameplay sound list')
     names += ["mapopenlevel", "levelcomplete", "ExpSalute1", "ExpSalute2"]
+    names += ["praise1", "praise2", "praise3"]
     dest.mkdir(parents=True, exist_ok=True)
     total = 0
     with tempfile.TemporaryDirectory() as work:
@@ -39,7 +40,11 @@ def pack_sounds(source, dest):
                     clip = source / (name + '.wav')
             if not clip.is_file():
                 raise FileNotFoundError(f'sound clip missing: {clip}')
-            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(clip),
+            # Trim only the trailing padding, retaining a short natural decay.
+            trim = (['-af', 'areverse,silenceremove=start_periods=1:start_duration=0.02:'
+                     'start_threshold=-50dB:start_silence=0.4,areverse']
+                    if name.startswith('praise') else [])
+            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(clip), *trim,
                             '-ac', '1', '-ar', '44100', '-c:a', 'adpcm_ima_wav',
                             '-block_size', '1024', str(wav)], check=True)
             data = wav.read_bytes()

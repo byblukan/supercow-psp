@@ -26,8 +26,8 @@ int main(int argc, char **argv)
         ov_clear(&vf);
         int pos = 0;
         do {
-            short block[2049];
-            int len = sc_voice_read(&reader, block, 2048);
+            short block[513];
+            int len = sc_voice_read(&reader, block, 512);
             if (!len || pos + len > n*reader.factor) {
                 fprintf(stderr, "%s: unexpected length at %d, block=%d expected=%d\n",
                         argv[i], pos, len, n*reader.factor);

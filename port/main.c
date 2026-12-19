@@ -6129,11 +6129,14 @@ static void enter_screen(SCScreenId id)
     }
     {
         unsigned int a_late = 0, a_under = 0, a_max = 0;
+        unsigned int sfx_us, voice_us;
+        sc_audio_start_stats(&sfx_us, &voice_us);
         sc_audio_get_stats(&a_late, &a_under, &a_max);
         log_line("supercow_boot.log",
-                 "screen %s ready free=%d largest=%d heap_free=%d heap_used=%d au_late=%u au_under=%u au_max=%u",
+                 "screen %s ready free=%d largest=%d heap_free=%d heap_used=%d au_late=%u au_under=%u au_max=%u au_wait_us=%u sfx_mix_us=%u voice_mix_us=%u",
                  screen_name(id), sceKernelTotalFreeMemSize(), sceKernelMaxFreeMemSize(),
-                 mallinfo().fordblks, mallinfo().uordblks, a_late, a_under, a_max);
+                 mallinfo().fordblks, mallinfo().uordblks, a_late, a_under, a_max, sc_audio_max_wait_us(),
+                 sfx_us, voice_us);
     }
 }
 
@@ -6374,6 +6377,16 @@ static void level_update(const SceCtrlData *pad, unsigned int pressed, float dt)
     sc_game_update_ex(&game, &level, dt, move_left, move_right,
                       (pad->Buttons & PSP_CTRL_UP) != 0 || pad->Ly < 80,
                       down, cross_down, 0);
+#ifdef SC_ENABLE_AUDIO
+    if (game.sound_events & SC_EVENT_PRAISE) {
+        char path[40];
+        snprintf(path, sizeof(path), "audio/sounds/praise%d.ogg", game.praise_level);
+        sc_audio_play_voice_file(path);
+    }
+    unsigned long long pending = game.sound_events & ~SC_EVENT_PRAISE;
+    for (int id = 0; pending && id < SC_SFX_MENU; ++id, pending >>= 1)
+        if (pending & 1) sc_audio_play_sfx((SCSfxId)id);
+#endif
     if (game.life_event & SC_LIFE_EVENT_DEATH)
         funny_text_add(sstr(SC_STR_LOSELIFE), 30.0f, 25.0f, 4000.0f);
     if (game.life_event & SC_LIFE_EVENT_RESPAWN)
@@ -6396,16 +6409,6 @@ static void level_update(const SceCtrlData *pad, unsigned int pressed, float dt)
             boss_music_active = 0;
         }
     }
-#ifdef SC_ENABLE_AUDIO
-    if (game.sound_events & SC_EVENT_PRAISE) {
-        char path[40];
-        snprintf(path, sizeof(path), "audio/sounds/praise%d.ogg", game.praise_level);
-        sc_audio_play_voice_file(path);
-    }
-    unsigned long long pending = game.sound_events & ~SC_EVENT_PRAISE;
-    for (int id = 0; pending && id < SC_SFX_MENU; ++id, pending >>= 1)
-        if (pending & 1) sc_audio_play_sfx((SCSfxId)id);
-#endif
     if (cow_ok) {
         SCAnimationSlot pose = SC_ANIM_STAND;
         if (!game.on_ground) pose = game.vy > 0.0f ? SC_ANIM_JUMP : SC_ANIM_FALL;

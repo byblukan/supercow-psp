@@ -49,12 +49,14 @@ int  sc_audio_play_voice_file(const char *rel_path);
 int  sc_audio_voice_finished(void);
 void sc_audio_stop_voice(void);
 void sc_audio_shutdown(void);
-/* Preload small narration OGG files into RAM for the current level so
+/* Preload IMA versions of the three praise clips so
    praise voice lines start on time without Memory Stick I/O stalls. */
 int  sc_audio_voice_cache_load(const char *rel_path);
 void sc_audio_voice_cache_free(void);
 /* Diagnostics (profiler/summary): late buffers, decode underruns, worst
    buffer production time in microseconds. */
+void sc_audio_start_stats(unsigned int *sfx, unsigned int *voice);
+unsigned int sc_audio_max_wait_us(void);
 void sc_audio_get_stats(unsigned int *late, unsigned int *underruns,
                         unsigned int *max_produce_us);
 

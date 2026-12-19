@@ -12,7 +12,7 @@
 #include <string.h>
 #include <stdarg.h>
 
-#define AUDIO_FRAMES     2048
+#define AUDIO_FRAMES     512
 #define AUDIO_BUFFERS    16
 #define MAX_VOICES       8
 #define SFX_FADE_SAMPLES 96
@@ -61,6 +61,7 @@ typedef struct {
     int active;
     int sfx_id;
     int pos; /* sample-frame cursor */
+    unsigned int requested_us;
     short decoded[SC_IMA_FRAMES];
 } SfxVoice;
 
@@ -85,7 +86,21 @@ static const char *sfx_filenames[SC_SFX_COUNT] = {
 static char audio_base_dir[256];
 static SfxClip sfx_clips[SC_SFX_COUNT];
 static SfxVoice voices[MAX_VOICES];
-static unsigned char sfx_played_once[SC_SFX_COUNT];
+static unsigned int voice_requested_us;
+static volatile unsigned int max_sfx_us, max_voice_us;
+
+/* Request to first mix, excluding the hardware output queue. */
+static void record_start(unsigned int requested, volatile unsigned int *peak)
+{
+    unsigned int elapsed = sceKernelGetSystemTimeLow() - requested;
+    if (elapsed > *peak) *peak = elapsed;
+}
+
+void sc_audio_start_stats(unsigned int *sfx, unsigned int *voice)
+{
+    *sfx = max_sfx_us;
+    *voice = max_voice_us;
+}
 
 /* A ring of buffers: sceAudioOutputBlocking may still be draining a buffer
    when the next one is queued.  Reusing only two caused audible crackle. */
@@ -103,20 +118,15 @@ static SceUID audio_sema = -1;
 
 static volatile int audio_running = 0;
 
-/* Small RAM cache for narration clips (praise1..3): ~90 KB total while a
-   level is loaded.  Loading them from the Memory Stick on demand in the
-   narration thread delayed the voice and could starve the mixer right
-   when the praise caption appeared. */
-#define VOICE_CACHE_MAX 4
-#define VOICE_CACHE_FILE_MAX (64 * 1024)
+/* Main thread loads the three clips. Only the mixer advances the
+   dedicated cursor, so a busy effects pool cannot steal praise. */
+#define VOICE_CACHE_MAX 3
 typedef struct {
-    int used;
     char path[320];
-    unsigned char *data;
-    size_t size;
+    SfxClip clip;
 } VoiceCacheEntry;
 static VoiceCacheEntry voice_cache[VOICE_CACHE_MAX];
-static volatile int voice_busy;
+static SfxVoice praise;
 
 static void build_audio_path(char *dst, size_t dst_sz, const char *rel)
 {
@@ -300,12 +310,12 @@ static volatile int music_switch_ack = 1;
    pops ready blocks and mixes voices/SFX.  Decoding inline in the mixer
    thread (as before) either preempted the main thread for 10-25 ms or,
    with a lower priority, produced late buffers and audible crackle. */
-#define MUSIC_RING_BLOCKS 12
+#define MUSIC_RING_BLOCKS (24576 / AUDIO_FRAMES)
 typedef struct { short pcm[AUDIO_FRAMES * 2]; } MusicPcmBlock;
 static MusicPcmBlock music_ring[MUSIC_RING_BLOCKS];
 static int music_ring_head, music_ring_tail, music_ring_count;
 static int music_ring_active;
-static int decoder_boosted;
+static unsigned int mixer_max_wait_us;
 static unsigned int music_decode_max_us;
 static SceUID decoder_thid = -1;
 static SceUID decoder_wake = -1;
@@ -474,7 +484,7 @@ static void mix_clip(int *sum, const SfxClip *clip, SfxVoice *voice, int count,
 {
     int pos = voice->pos;
     if (!clip->channels) {
-        /* Mixer blocks are 2048 frames, IMA blocks 2041. Retain the
+        /* Mixer and IMA block boundaries differ. Retain the
            partly consumed block on this voice between mixer calls. */
         int offset = pos % SC_IMA_FRAMES;
         for (int f = 0; f < count; f++) {
@@ -502,82 +512,57 @@ static void mix_clip(int *sum, const SfxClip *clip, SfxVoice *voice, int count,
 /* One producer, one mixer. Only indices, the request and a single
    block copy are protected by audio_sema. Never decode or read under it.
    A generation change cancels even a read already in flight. */
-#define VOICE_BLOCKS 8
+#define VOICE_BLOCKS (16384 / AUDIO_FRAMES)
 typedef struct {
     short samples[AUDIO_FRAMES + 1];
     int frames;
 } VoiceBlock;
 static VoiceBlock narration[VOICE_BLOCKS];
 static unsigned voice_epoch;
-static int voice_eof;
+static int voice_eof, voice_start_pending;
 static int voice_head, voice_count, voice_ready;
 static char voice_path[320];
 static SceUID voice_wake = -1, voice_thid = -1;
 
-static int voice_cache_find(const char *path, const unsigned char **data,
-                            size_t *size)
+static int voice_cache_find(const char *path)
 {
-    int i;
-    for (i = 0; i < VOICE_CACHE_MAX; i++) {
-        if (voice_cache[i].used && strcmp(voice_cache[i].path, path) == 0) {
-            if (data) *data = voice_cache[i].data;
-            if (size) *size = voice_cache[i].size;
-            return 1;
-        }
-    }
-    return 0;
+    for (int i = 0; i < VOICE_CACHE_MAX; ++i)
+        if (voice_cache[i].clip.ima && !strcmp(voice_cache[i].path, path))
+            return i;
+    return -1;
 }
 
 int sc_audio_voice_cache_load(const char *rel_path)
 {
     char path[320];
-    FILE *f;
-    long len;
-    unsigned char *buf;
-    int i, slot = -1;
-    if (!rel_path || !rel_path[0]) return -1;
+    if (!rel_path || !*rel_path) return -1;
     build_audio_path(path, sizeof(path), rel_path);
-    if (voice_cache_find(path, NULL, NULL)) return 0;
-    for (i = 0; i < VOICE_CACHE_MAX; i++) {
-        if (!voice_cache[i].used) { slot = i; break; }
+    if (voice_cache_find(path) >= 0) return 0;
+    char *ext = strrchr(path, '.');
+    if (!ext || strcmp(ext, ".ogg")) return -1;
+    memcpy(ext, ".ima", 5);
+    for (int i = 0; i < VOICE_CACHE_MAX; ++i) {
+        VoiceCacheEntry *entry = &voice_cache[i];
+        if (entry->clip.ima) continue;
+        if (load_ima_clip(path, &entry->clip)) {
+            audio_log("praise fallback to Vorbis: %s", path);
+            return -1;
+        }
+        build_audio_path(entry->path, sizeof(entry->path), rel_path);
+        audio_log("praise resident %s frames=%d", path, entry->clip.frames);
+        return 0;
     }
-    if (slot < 0) return -1;
-    f = fopen(path, "rb");
-    if (!f) return -1;
-    if (fseek(f, 0, SEEK_END) != 0 || (len = ftell(f)) <= 0 ||
-        len > VOICE_CACHE_FILE_MAX || fseek(f, 0, SEEK_SET) != 0) {
-        fclose(f);
-        return -1;
-    }
-    buf = (unsigned char *)malloc((size_t)len);
-    if (!buf) { fclose(f); return -1; }
-    if (fread(buf, 1, (size_t)len, f) != (size_t)len) {
-        free(buf);
-        fclose(f);
-        return -1;
-    }
-    fclose(f);
-    snprintf(voice_cache[slot].path, sizeof(voice_cache[slot].path), "%s", path);
-    voice_cache[slot].data = buf;
-    voice_cache[slot].size = (size_t)len;
-    voice_cache[slot].used = 1;
-    return 0;
+    return -1;
 }
 
 void sc_audio_voice_cache_free(void)
 {
-    int i;
-    if (voice_thid >= 0) {
-        int wait;
-        sc_audio_stop_voice();
-        for (wait = 0; wait < 500 && voice_busy; wait++)
-            sceKernelDelayThread(1000);
-    }
-    for (i = 0; i < VOICE_CACHE_MAX; i++) {
-        free(voice_cache[i].data);
-        voice_cache[i].data = NULL;
-        voice_cache[i].size = 0;
-        voice_cache[i].used = 0;
+    /* Stop under audio_sema before freeing. The streaming worker never
+       references this cache, and only the main thread issues requests. */
+    if (audio_sema >= 0) sc_audio_stop_voice();
+    for (int i = 0; i < VOICE_CACHE_MAX; ++i) {
+        free(voice_cache[i].clip.ima);
+        voice_cache[i].clip.ima = NULL;
     }
 }
 
@@ -588,22 +573,14 @@ static int narration_thread(SceSize args, void *argp)
     while (audio_running) {
         char path[sizeof(voice_path)];
         SCVoiceReader reader;
-        const unsigned char *cdata = NULL;
-        size_t csize = 0;
-        int opened;
         sceKernelWaitSema(voice_wake, 1, NULL);
         sceKernelWaitSema(audio_sema, 1, NULL);
         unsigned epoch = voice_epoch;
         memcpy(path, voice_path, sizeof(path));
         voice_path[0] = 0;
-        voice_busy = path[0] ? 1 : 0;
         sceKernelSignalSema(audio_sema, 1);
         if (!audio_running || !path[0]) continue;
-        if (voice_cache_find(path, &cdata, &csize))
-            opened = sc_voice_open_memory(&reader, cdata, csize);
-        else
-            opened = sc_voice_open(&reader, path);
-        if (opened) { voice_busy = 0; continue; }
+        if (sc_voice_open(&reader, path)) continue;
         int first = 1;
         while (audio_running) {
             VoiceBlock block;
@@ -628,13 +605,12 @@ static int narration_thread(SceSize args, void *argp)
                 out->frames = block.frames;
                 memcpy(out->samples, block.samples, block.frames * sizeof(short));
                 voice_count++;
-                if (voice_count >= 1 || last) voice_ready = 1;
+                if (voice_count >= 2 || last) voice_ready = 1;
             }
             sceKernelSignalSema(audio_sema, 1);
             if (cancelled || last) break;
         }
         ov_clear(&reader.file);
-        voice_busy = 0;
         /* A full queue and a replacement request share a wakeup. */
         sceKernelWaitSema(audio_sema, 1, NULL);
         if (voice_path[0]) sceKernelSignalSema(voice_wake, 1);
@@ -645,7 +621,23 @@ static int narration_thread(SceSize args, void *argp)
 
 static void mix_narration(int gain)
 {
-    if (!voice_ready || !voice_count) return;
+    if (!praise.active && (!voice_ready || !voice_count)) return;
+    if (voice_start_pending) {
+        record_start(voice_requested_us, &max_voice_us);
+        voice_start_pending = 0;
+    }
+    if (praise.active) {
+        const SfxClip *clip = &voice_cache[praise.sfx_id].clip;
+        int n = clip->frames - praise.pos;
+        if (n > AUDIO_FRAMES) n = AUDIO_FRAMES;
+        mix_clip(mix_sum, clip, &praise, n, gain);
+        praise.pos += n;
+        if (praise.pos == clip->frames) {
+            praise.active = 0;
+            voice_eof = voice_ready = 1;
+        }
+        return;
+    }
     const VoiceBlock *b = &narration[voice_head];
     for (int i = 0; i < b->frames; ++i) {
         int sample = b->samples[i] * gain / 256;
@@ -654,6 +646,22 @@ static void mix_narration(int gain)
     }
     voice_head = (voice_head+1) % VOICE_BLOCKS;
     if (voice_count-- == VOICE_BLOCKS) sceKernelSignalSema(voice_wake, 1);
+}
+
+/* Only the higher-priority mixer changes decoder priority. Never demote
+   a running decoder while it owns audio_sema: main can preempt it there
+   and leave the mixer blocked until the next idle period. */
+static void music_priority(int active, int queued, int *boosted)
+{
+    int boost = active && queued * AUDIO_FRAMES < (*boosted ? 14336 : 8192);
+    if (boost != *boosted && decoder_thid >= 0 &&
+        sceKernelChangeThreadPriority(decoder_thid, boost ? 0x13 : 0x18) >= 0)
+        *boosted = boost;
+}
+
+unsigned int sc_audio_max_wait_us(void)
+{
+    return mixer_max_wait_us;
 }
 
 static int music_decoder_thread(SceSize args, void *argp)
@@ -685,19 +693,9 @@ static int music_decoder_thread(SceSize args, void *argp)
             sceKernelSignalSema(audio_sema, 1);
             music = next;
             prime = (music != NULL);
-            if (!music) {
-                if (decoder_boosted) {
-                    sceKernelChangeThreadPriority(sceKernelGetThreadId(), 0x18);
-                    decoder_boosted = 0;
-                }
-                continue;
-            }
+            if (!music) continue;
         }
         if (!music) {
-            if (decoder_boosted) {
-                sceKernelChangeThreadPriority(sceKernelGetThreadId(), 0x18);
-                decoder_boosted = 0;
-            }
             if (decoder_wake >= 0) sceKernelWaitSema(decoder_wake, 1, NULL);
             continue;
         }
@@ -709,19 +707,8 @@ static int music_decoder_thread(SceSize args, void *argp)
             tail = music_ring_tail;
             sceKernelSignalSema(audio_sema, 1);
             if (space <= 0) {
-                if (decoder_boosted) {
-                    sceKernelChangeThreadPriority(sceKernelGetThreadId(), 0x18);
-                    decoder_boosted = 0;
-                }
                 if (decoder_wake >= 0) sceKernelWaitSema(decoder_wake, 1, NULL);
                 continue;
-            }
-            if (count < 4 && !decoder_boosted) {
-                sceKernelChangeThreadPriority(sceKernelGetThreadId(), 0x13);
-                decoder_boosted = 1;
-            } else if (count >= 8 && decoder_boosted) {
-                sceKernelChangeThreadPriority(sceKernelGetThreadId(), 0x18);
-                decoder_boosted = 0;
             }
             if (prime) {
                 memcpy(music_ring[tail].pcm, music->first_block,
@@ -746,13 +733,12 @@ static int music_decoder_thread(SceSize args, void *argp)
         }
     }
     if (music) close_music(music);
-    decoder_boosted = 0;
     return 0;
 }
 
 static int audio_thread(SceSize args, void *argp)
 {
-    int buf_idx = 0;
+    int buf_idx = 0, fade_in = 1, boosted = 0;
     (void)args;
     (void)argp;
 
@@ -761,21 +747,27 @@ static int audio_thread(SceSize args, void *argp)
     while (audio_running) {
         unsigned int produce_start = sceKernelGetSystemTimeLow();
         short *out = mix_buf[buf_idx];
-        int music_frames = 0;
-        int i, v, music_gain, sound_gain;
+        int music_frames = 0, fade_out = 0;
+        int i, v, music_gain, sound_gain, active, queued;
+        unsigned int wait_us, wait_start;
 
         sceKernelWaitSema(audio_sema, 1, NULL);
+        wait_us = sceKernelGetSystemTimeLow() - produce_start;
         if (music_ring_count > 0) {
             memcpy(out, music_ring[music_ring_head].pcm,
                    AUDIO_FRAMES * 2 * sizeof(short));
             music_ring_head = (music_ring_head + 1) % MUSIC_RING_BLOCKS;
             music_ring_count--;
+            fade_out = !music_ring_count || music_change_pending;
             music_frames = AUDIO_FRAMES;
             if (decoder_wake >= 0) sceKernelSignalSema(decoder_wake, 1);
         } else if (music_ring_active) {
             audio_music_underruns++;
         }
+        active = music_ring_active;
+        queued = music_ring_count;
         sceKernelSignalSema(audio_sema, 1);
+        music_priority(active, queued, &boosted);
         if (music_frames < AUDIO_FRAMES)
             memset(out + music_frames * 2, 0,
                    (size_t)(AUDIO_FRAMES - music_frames) * 2 * sizeof(short));
@@ -785,7 +777,19 @@ static int audio_thread(SceSize args, void *argp)
         for (i = 0; i < AUDIO_FRAMES * 2; i++)
             mix_sum[i] = (int)out[i] * music_gain / 256;
 
-        if (audio_sema >= 0) sceKernelWaitSema(audio_sema, 1, NULL);
+        /* Ramp only the music bus at a gap, leaving speech and effects intact. */
+        if (music_frames && (fade_in || fade_out)) {
+            for (i = 0; i < SFX_FADE_SAMPLES * 2; ++i) {
+                int j = AUDIO_FRAMES * 2 - 1 - i;
+                if (fade_in) mix_sum[i] = mix_sum[i] * (i / 2) / SFX_FADE_SAMPLES;
+                if (fade_out) mix_sum[j] = mix_sum[j] * (i / 2) / SFX_FADE_SAMPLES;
+            }
+        }
+        fade_in = !music_frames || fade_out;
+        wait_start = sceKernelGetSystemTimeLow();
+        sceKernelWaitSema(audio_sema, 1, NULL);
+        wait_us += sceKernelGetSystemTimeLow() - wait_start;
+        if (wait_us > mixer_max_wait_us) mixer_max_wait_us = wait_us;
         mix_narration(sound_gain);
         for (v = 0; v < MAX_VOICES; v++) {
             const SfxClip *clip;
@@ -796,6 +800,7 @@ static int audio_thread(SceSize args, void *argp)
                 voices[v].active = 0;
                 continue;
             }
+            if (!voices[v].pos) record_start(voices[v].requested_us, &max_sfx_us);
             avail = clip->frames - voices[v].pos;
             n = avail < AUDIO_FRAMES ? avail : AUDIO_FRAMES;
             mix_clip(mix_sum, clip, &voices[v], n, sound_gain);
@@ -818,8 +823,8 @@ static int audio_thread(SceSize args, void *argp)
         buf_idx = (buf_idx + 1) % AUDIO_BUFFERS;
     }
 
-    audio_log("audio stop late=%u under=%u maxprod_us=%u",
-              audio_late_buffers, audio_music_underruns, audio_max_produce_us);
+    audio_log("audio stop late=%u under=%u maxprod_us=%u maxwait_us=%u",
+              audio_late_buffers, audio_music_underruns, audio_max_produce_us, mixer_max_wait_us);
     return 0;
 }
 
@@ -846,12 +851,13 @@ int sc_audio_init(const char *base_dir)
 
     audio_sema = sceKernelCreateSema("sc_audio_mtx", 0, 1, 1, NULL);
     if (audio_sema < 0) goto fail;
+    max_sfx_us = max_voice_us = 0;
+    mixer_max_wait_us = 0;
     audio_running = 1;
     /* Mixer thread (0x11) sits just above the main thread (0x14): it
-       only pops a pre-decoded PCM block and mixes voices (~1 ms every
-       46 ms), so it never causes long frame spikes.  The heavy Vorbis
+       only pops a pre-decoded PCM block and mixes voices (every 11.6 ms), so it never causes long frame spikes.  The heavy Vorbis
        decoder runs in its own thread at 0x18 (below main) and fills the
-       8-block PCM ring during main-thread GE/vblank waits.  64 KB stacks. */
+       PCM ring during main-thread GE/vblank waits.  64 KB stacks. */
     decoder_wake = sceKernelCreateSema("sc_music_fill", 0, 0, 1, NULL);
     decoder_thid = sceKernelCreateThread("sc_music_dec", music_decoder_thread,
                                          0x18, 64 * 1024, 0, NULL);
@@ -941,10 +947,22 @@ static void request_voice(const char *rel_path)
     if (voice_thid < 0) return;
     sceKernelWaitSema(audio_sema, 1, NULL);
     voice_epoch++;
+    voice_requested_us = sceKernelGetSystemTimeLow();
+    voice_start_pending = rel_path != NULL;
     voice_eof = 0;
     voice_ready = voice_count = voice_head = 0;
     voice_path[0] = 0;
-    if (rel_path) build_audio_path(voice_path, sizeof(voice_path), rel_path);
+    praise.active = 0;
+    if (rel_path) {
+        build_audio_path(voice_path, sizeof(voice_path), rel_path);
+        int slot = voice_cache_find(voice_path);
+        if (slot >= 0) {
+            praise.sfx_id = slot;
+            praise.pos = 0;
+            praise.active = 1;
+            voice_path[0] = 0;
+        }
+    }
     sceKernelSignalSema(audio_sema, 1);
     sceKernelSignalSema(voice_wake, 1);
 }
@@ -974,10 +992,7 @@ void sc_audio_play_sfx(SCSfxId sfx)
 {
     int v, oldest = 0, max_pos = -1;
     if (sfx < 0 || sfx >= SC_SFX_COUNT || !sfx_clips[sfx].pcm) return;
-    if (sfx > SC_SFX_MENU && !sfx_played_once[sfx]) {
-        sfx_played_once[sfx] = 1;
-        audio_log("sfx play id=%d %s", sfx, sfx_filenames[sfx]);
-    }
+    unsigned int requested = sceKernelGetSystemTimeLow();
     if (audio_sema >= 0) sceKernelWaitSema(audio_sema, 1, NULL);
     for (v = 0; v < MAX_VOICES; v++) {
         if (!voices[v].active) {
@@ -991,6 +1006,7 @@ void sc_audio_play_sfx(SCSfxId sfx)
     }
     voices[oldest].active = 1;
     voices[oldest].sfx_id = sfx;
+    voices[oldest].requested_us = requested;
     voices[oldest].pos = 0;
     if (audio_sema >= 0) sceKernelSignalSema(audio_sema, 1);
 }
@@ -1077,12 +1093,7 @@ void sc_audio_shutdown(void)
     close_music(pending_music);
     pending_music = NULL;
     music_change_pending = 0;
-    for (i = 0; i < VOICE_CACHE_MAX; i++) {
-        free(voice_cache[i].data);
-        voice_cache[i].data = NULL;
-        voice_cache[i].size = 0;
-        voice_cache[i].used = 0;
-    }
+    sc_audio_voice_cache_free();
     if (decoder_wake >= 0) {
         sceKernelDeleteSema(decoder_wake);
         decoder_wake = -1;
