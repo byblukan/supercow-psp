@@ -4,9 +4,9 @@
 
 Нативный порт **SuperCow** (оригинал — Nevosoft, PC / Xbox 360) на C и PSPSDK для PSP.
 
-[![SuperCow на реальной PSP — смотреть 30 секунд геймплея](media/gameplay.jpg)](https://github.com/byblukan/supercow-psp/blob/main/media/gameplay.mp4)
+[![SuperCow на реальной PSP — смотреть 30 секунд геймплея](media/gameplay.jpg)](https://cdn.jsdelivr.net/gh/byblukan/supercow-psp@c63f295/media/gameplay.mp4)
 
-[**Смотреть на GitHub**](https://github.com/byblukan/supercow-psp/blob/main/media/gameplay.mp4) · [Скачать MP4 · 8,2 МиБ](https://raw.githubusercontent.com/byblukan/supercow-psp/main/media/gameplay.mp4)
+[**Смотреть в браузере**](https://cdn.jsdelivr.net/gh/byblukan/supercow-psp@c63f295/media/gameplay.mp4) · [Скачать MP4 · 8,2 МиБ](https://raw.githubusercontent.com/byblukan/supercow-psp/main/media/gameplay.mp4)
 
 Снято на реальной PSP до обновления звука в BUILD 132. В ролике сохранён звук обеих записей.
 
