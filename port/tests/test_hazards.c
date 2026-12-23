@@ -98,12 +98,20 @@ static void test_picket_kills(void)
     assert(game.death_timer > 1.9f);
     assert(game.life_event & SC_LIFE_EVENT_DEATH);
     assert(game.deaths == 0 && game.lives == 3);
+    assert(!game.death_fall);
+    for (i = 0; i < SC_BURSTS; ++i) assert(!game.bursts[i].color);
     /* The death animation freezes controls and ignores hits. */
     sc_game_update(&game, &level, DT, 1, 1, 0, 0);
     assert(game.deaths == 0 && game.x == 22.0f && game.y == 4.0f);
+    while (game.death_timer > 1.6f)
+        sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+    assert(game.death_dy > 0);
+    while (game.death_timer > 0.6f)
+        sc_game_update(&game, &level, DT, 0, 0, 0, 0);
+    assert(game.death_dy < -10 && game.death_dx > 0);
     for (i = 0; i < 130 && game.death_timer > 0.0f; i++)
         sc_game_update(&game, &level, DT, 0, 0, 0, 0);
-    assert(game.death_timer == 0.0f);
+    assert(game.death_timer == 0.0f && !game.death_dx && !game.death_dy);
     assert(game.life_event & SC_LIFE_EVENT_RESPAWN);
     assert(game.deaths == 1);
     assert(game.lives == 2);   /* one life lost at b_maindeath */
@@ -226,7 +234,7 @@ static void test_deadzone_respawn_keeps_state(void)
     sc_game_update(&game, &level, DT, 0, 0, 0, 0);
     assert(game.death_timer > 1.9f);
     assert(game.life_event & SC_LIFE_EVENT_DEATH);
-    assert(game.deaths == 0);
+    assert(game.deaths == 0 && game.death_fall);
     for (int i = 0; i < 130 && game.death_timer > 0.0f; i++)
         sc_game_update(&game, &level, DT, 0, 0, 0, 0);
     /* Death respawns at the checkpoint and keeps the collected state -

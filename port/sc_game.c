@@ -1505,6 +1505,8 @@ static void finish_death(SCGame *game)
 {
     int over = game->lives <= 1;
     game->death_timer = 0.0f;
+    game->death_fall = 0;
+    game->death_dx = game->death_dy = 0;
     game->deaths++;
     if (over) {
         /* Last life spent: SuperCowGame.GameOver() opens the Game Over
@@ -1549,6 +1551,9 @@ static void hero_die(SCGame *game, int fell)
      * processes b_maindeath afterwards (finish_death). */
     if (game->death_timer > 0.0f) return;
     game->death_timer = PLAYER_DEATH_TIME;
+    game->death_fall = fell;
+    /* The world clock stops until respawn. Discard transient sparks. */
+    memset(game->bursts, 0, sizeof(game->bursts));
     game->health = 0;
     game->vx = 0.0f;
     game->vy = 0.0f;
@@ -3129,6 +3134,8 @@ void sc_game_reset(SCGame *game)
     game->health = SC_PLAYER_MAX_HEALTH;
     game->hurt_timer = 0.0f;
     game->death_timer = 0.0f;
+    game->death_fall = 0;
+    game->death_dx = game->death_dy = 0;
     game->life_event = 0;
     game->spark_time = 0.0f;
     game->kills = 0;
@@ -3779,6 +3786,13 @@ void sc_game_update_ex(SCGame *game, const SCLevel *level, float dt,
     if (game->death_timer > 0.0f) {
         /* BT_DEATH / BT_DEATHFALL: controls and collisions are frozen
            until Death() reports b_maindeath to SuperCowGame. */
+        if (!game->death_fall) {
+            /* CMainHero.Death supplies motion per 33 ms physics tick. */
+            float t = 1 - game->death_timer / PLAYER_DEATH_TIME;
+            float ticks = dt / 0.033f;
+            game->death_dx += t * 0.1f * ticks;
+            game->death_dy += t * (0.2f - t) * 5 * ticks;
+        }
         game->death_timer -= dt;
         if (game->death_timer <= 0.0f) finish_death(game);
         return;
@@ -3983,7 +3997,7 @@ void sc_game_update_ex(SCGame *game, const SCLevel *level, float dt,
        which can pass through both punish_hero and hero_die. */
     if (game->sound_events & (SC_EVENT(SPRING)|SC_EVENT(TRAMPOLINE)|SC_EVENT(MATTRESS)))
         burst(game,game->x,game->y,0x88ffb0);
-    if (game->sound_events & SC_EVENT(HURT))
+    if (!game->death_timer && (game->sound_events & SC_EVENT(HURT)))
         burst(game,game->x,game->y+3,0x5959ff);
     if (game->sound_events & SC_EVENT(JUMP)) {
         game->sound_events &= ~SC_EVENT(JUMP);

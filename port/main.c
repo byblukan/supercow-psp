@@ -5076,8 +5076,8 @@ static void draw_cow_yaw(float ca, float sa)
         float rx = src->x * ca - src->y * sa;
         float ry = src->x * sa + src->y * ca;
         /* cow_stand/cow_walk have feet at -Z, head at +Z, front at -Y */
-        float wx = game.x + (-(ry - ry_center)) * COW_RENDER_SCALE_X * (float)game.facing;
-        float wy = game.y + (src->z - cow_floor_z) * cow_height_scale;
+        float wx = game.x + game.death_dx + (-(ry - ry_center)) * COW_RENDER_SCALE_X * (float)game.facing;
+        float wy = game.y + game.death_dy + (src->z - cow_floor_z) * cow_height_scale;
         world_to_screen(wx, wy, &sx, &sy);
         sz = rx * (float)game.facing * 0.1f;
         if (sz < -0.9f) sz = -0.9f;
@@ -6420,7 +6420,7 @@ static void level_update(const SceCtrlData *pad, unsigned int pressed, float dt)
         SCAnimationSlot pose = SC_ANIM_STAND;
         if (game.sound_events & ((SC_EVENT(HURT7) << 1) - SC_EVENT(HURT))) cow_shock_time = 0.5f;
         else cow_shock_time = fmaxf(0, cow_shock_time - dt);
-        if (game.death_timer > 0) pose = SC_ANIM_DEATH;
+        if (game.death_timer > 0) pose = game.death_fall ? SC_ANIM_FALL : SC_ANIM_DEATH;
         else if (cow_shock_time > 0) pose = SC_ANIM_SHOCK;
         else if (game.on_liana) pose = SC_ANIM_LIANA;
         else if (!game.on_ground) pose = game.vy > 0.0f ? SC_ANIM_JUMP : SC_ANIM_FALL;

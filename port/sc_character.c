@@ -542,7 +542,7 @@ static void pose_character(SCCharacter *character, SCAnimationSlot slot, float d
     int hero = !absolute && !painter_sort;
     if (!hero) data->remaining_ms = 0;
     if (character->animation_state != (int)slot) {
-        if (hero && data->previous)
+        if (hero && data->previous && character->animation_state != SC_ANIM_DEATH)
             data->remaining_ms = slot == SC_ANIM_SHOCK ? 50 :
                                  slot == SC_ANIM_LOOKDOWN ? 500 : 200;
         character->animation_state = slot;

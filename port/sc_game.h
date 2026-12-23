@@ -242,6 +242,8 @@ typedef struct {
     int enemy_count;
     int health;                  /* player hit points, SC_PLAYER_MAX_HEALTH when fresh */
     float hurt_timer;            /* seconds of invulnerability left after a hit */
+    int death_fall;
+    float death_dx, death_dy;   /* visual offset, camera stays at impact */
     float death_timer;           /* >0: 2 s BT_DEATH/BT_DEATHFALL before respawn */
     unsigned char life_event;    /* SC_LIFE_EVENT_* raised by this update */
     int kills;                   /* monsters stomped since the last reset */
