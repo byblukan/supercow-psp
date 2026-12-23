@@ -52,6 +52,33 @@ int main(int argc, char **argv)
            cow.num_vertices, cow.num_bones, cow.num_faces,
            cow.max_x - cow.min_x, cow.max_y - cow.min_y,
            pose_max_x - pose_min_x, pose_max_y - pose_min_y);
+    const char *extra[] = {"jump_up", "jump_down", "liana", "lookdown", "shock", "death"};
+    for (int j = SC_ANIM_JUMP; j < SC_ANIM_COUNT; ++j) {
+        snprintf(beg_path, sizeof(beg_path), "%s/cow_%s.anm", dir, extra[j-SC_ANIM_JUMP]);
+        assert(sc_character_load_animation(&cow, beg_path, j) == 0);
+    }
+    /* Feet should stay near the ground while the torso bobs. */
+    for (int j = 0; j < 7; ++j) {
+        sc_character_sample_pose(&cow, SC_ANIM_STAND, j * 0.1f);
+        float floor = cow.corners[0].z;
+        for (int k = 1; k < cow.num_faces*3; ++k)
+            floor = fminf(floor, cow.corners[k].z);
+        assert(fabsf(floor) < 0.1f);
+    }
+    sc_character_sample_pose(&cow, SC_ANIM_STAND, 0);
+    sc_character_update_depth_pose(&cow, SC_ANIM_STAND, 0);
+    float start = cow.pose_z;
+    assert(fabsf(start - 1.41f) < 0.01f);
+    sc_character_update_depth_pose(&cow, SC_ANIM_WALK, 0.1f);
+    float middle = cow.pose_z;
+    assert(middle > start && cow.animation_time_ms == 0);
+    sc_character_update_depth_pose(&cow, SC_ANIM_JUMP, 0);
+    assert(fabsf(middle - cow.pose_z) < 0.0001f);
+    for (int j = SC_ANIM_JUMP; j < SC_ANIM_COUNT; ++j) {
+        for (int k = 0; k < 30; ++k)
+            sc_character_update_depth_pose(&cow, j, 1.0f/30);
+        assert(cow.animation_state == j && isfinite(cow.pose_z));
+    }
     sc_character_free(&cow);
     return 0;
 }

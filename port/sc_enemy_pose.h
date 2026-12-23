@@ -56,12 +56,9 @@ static inline SCEnemyPose sc_enemy_pose(const SCGameEnemy *e)
     if (e->behavior_state == 1) {
         if (!strcmp(name, "frog"))
             return (SCEnemyPose){SC_ANIM_JUMP, (15.f - e->vy) / 30.f};
-        if (!strcmp(name, "bird")) {
-            float f = 1.0f - e->behavior_timer / 5.0f;
-            if (f < 0.0f) f = 0.0f;
-            if (f > 1.0f) f = 1.0f;
-            return (SCEnemyPose){SC_ANIM_JUMP, f};
-        }
+        /* Keep flapping throughout the chase (800 ms cycle, up to 5 s). */
+        if (!strcmp(name, "bird"))
+            return (SCEnemyPose){SC_ANIM_WALK, 5.0f - e->behavior_timer};
         if (!strcmp(name, "boss_pig")) {
             float f = 1.0f - e->behavior_timer / 1.2f;
             if (f < 0.0f) f = 0.0f;

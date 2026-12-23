@@ -958,6 +958,10 @@ static void fly_ellipse_step(SCGameEnemy *enemy, float dt)
     enemy->flytime += dt / 0.033f;
     if (denom < 0.001f) denom = 0.001f;
     num5 = enemy->flytime / denom * 0.3f;
+    /* CPersBird / CPersBat vary wing speed along the flight ellipse.
+       The common update has already advanced the clock at 1x. */
+    enemy->anim_time += dt * (enemy_is_type(enemy, 3, "bird") ?
+        0.6f + 0.7f*sinf(2*num5) : 0.4f + 0.5f*cosf(2*num5));
     tx = mx + rx * cosf(3.14159265f + num5);
     ty = my + ry * sinf(3.14159265f + 2.0f * num5);
     dx = tx - enemy->x;
@@ -1043,7 +1047,9 @@ static void update_enemies(SCGame *game, const SCLevel *level, float dt)
             continue;
         }
         if (enemy->attack_timer > 0.0f) enemy->attack_timer -= dt;
-        enemy->anim_time += dt;
+        enemy->anim_time += dt * ((enemy_is_type(enemy, 6, "hedgehog") ||
+                                   enemy_is_type(enemy, 11, "wasp") ||
+                                   enemy_is_type(enemy, 14, "flycatcher")) ? 2 : 1);
         if (enemy->kind == SC_ENEMY_STATIC) continue;
 
         /* --- BUILD 56 per-type behaviours (from CPers* in the original) --- */

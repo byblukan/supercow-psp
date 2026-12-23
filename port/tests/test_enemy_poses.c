@@ -5,7 +5,7 @@
 #include <stdlib.h>
 
 static const struct {
-    const char *name, *model, *clips[SC_ANIM_COUNT];
+    const char *name, *model, *clips[SC_ENEMY_ANIM_COUNT];
 } models[] = {
 #define SC_MODEL(id, file, base, loop, action, fall) \
     { #id, #file, {#base, #loop, #action, #fall} },
@@ -18,6 +18,9 @@ int main(int argc, char **argv)
     char path[512];
     int tested = 0;
     assert(argc == 2);
+    SCGameEnemy bird = {.name="bird", .behavior_state=1, .behavior_timer=3};
+    SCEnemyPose chase = sc_enemy_pose(&bird);
+    assert(chase.slot == SC_ANIM_WALK && chase.time == 2.0f);
     for (unsigned i = 0; i < sizeof(models)/sizeof(models[0]); ++i) {
         SCCharacter c = {0};
         assert(sc_game_is_enemy_name(models[i].name));
@@ -26,7 +29,7 @@ int main(int argc, char **argv)
         size_t bytes = c.num_faces * 3 * sizeof(*c.corners);
         SCCharVertex *first = malloc(bytes);
         assert(first);
-        for (int j = 0; j < SC_ANIM_COUNT; ++j) {
+        for (int j = 0; j < SC_ENEMY_ANIM_COUNT; ++j) {
             if (!strcmp(models[i].clips[j], "none")) continue;
             snprintf(path, sizeof(path), "%s/%s.anm", argv[1], models[i].clips[j]);
             assert(sc_character_load_animation(&c, path, j) == 0);

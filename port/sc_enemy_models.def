@@ -3,7 +3,7 @@
 SC_MODEL(mole, mole, mole_look, mole_void, mole_attack, mole_fall)
 SC_MODEL(snail, snail, snail_right, snail_left, snail_attack, none)
 SC_MODEL(dog, dog, dog_run, dog_pausa, dog_atack, none)
-SC_MODEL(bird, bird, bird_run, none, bird_attack, none)
+SC_MODEL(bird, bird, bird_run, bird_attack, none, none)
 SC_MODEL(bird2, bird2, bird_run, none, bird_attack, none)
 SC_MODEL(frog, frog, frog_ik, none, frog_jump, none)
 SC_MODEL(bat, bat, bat_run, none, none, none)

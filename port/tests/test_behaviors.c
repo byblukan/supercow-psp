@@ -282,7 +282,7 @@ static void test_mole_burrows(void)
             if (hidden) returned = 1;
         }
     }
-    assert(rose && returned && poses == (1u << SC_ANIM_COUNT) - 1);
+    assert(rose && returned && poses == (1u << SC_ENEMY_ANIM_COUNT) - 1);
     for (int dir = -1; dir <= 1; dir += 2) {
         sc_game_reset(&game);
         const SCGameEnemy *e = sc_game_enemy(&game, 0);

@@ -31,6 +31,7 @@ typedef struct {
     int numbones;
     int frame_time_ms;
     int frame_count;
+    float *movement;
     float *quaternions; /* [bone][frame][x,y,z,w] */
 } SCAnimation;
 
@@ -47,6 +48,8 @@ typedef struct {
     int *face_order;
     float *local_matrices, *world_matrices, *bone_positions;
     unsigned char *visited;
+    float *previous; /* local quaternions and root, private hero only */
+    float remaining_ms;
     SCAnimation animations[SC_ANIM_COUNT];
 } SCCharacterData;
 
@@ -92,6 +95,7 @@ static void set_error(const char *message)
 static void free_animation(SCAnimation *animation)
 {
     if (!animation) return;
+    free(animation->movement);
     free(animation->quaternions);
     memset(animation, 0, sizeof(*animation));
 }
@@ -107,6 +111,7 @@ void sc_character_free(SCCharacter *character)
         free(data->sorted_corners); free(data->face_depths); free(data->face_order);
         free(data->local_matrices); free(data->world_matrices); free(data->bone_positions);
         free(data->visited);
+        free(data->previous);
         for (int i = 0; i < SC_ANIM_COUNT; i++) free_animation(&data->animations[i]);
         free(data);
     }
@@ -469,9 +474,10 @@ int sc_character_load_animation(SCCharacter *character, const char *path, SCAnim
         bones != data->num_bones || frame_ms <= 0 || frames <= 0 || frames > 256) {
         set_error("invalid animation header"); goto done;
     }
+    parsed.movement=malloc(frames*3*sizeof(float));
+    if (!parsed.movement) { set_error("out of memory for movement"); goto done; }
     for (i=0;i<frames*3;i++) {
-        float ignored;
-        if (read_f32(&r,&ignored)) { set_error("truncated animation movement"); goto done; }
+        if (read_f32(&r,&parsed.movement[i]) || !isfinite(parsed.movement[i])) { set_error("truncated animation movement"); goto done; }
     }
     parsed.quaternions=(float *)malloc((size_t)bones*frames*4*sizeof(float));
     if (!parsed.quaternions) { set_error("out of memory for animation"); goto done; }
@@ -532,7 +538,13 @@ static void pose_character(SCCharacter *character, SCAnimationSlot slot, float d
         anim = &data->animations[slot];
     }
     if (anim->frame_count<=0 || anim->numbones!=data->num_bones) return;
+    float blend = 1, root[3];
+    int hero = !absolute && !painter_sort;
+    if (!hero) data->remaining_ms = 0;
     if (character->animation_state != (int)slot) {
+        if (hero && data->previous)
+            data->remaining_ms = slot == SC_ANIM_SHOCK ? 50 :
+                                 slot == SC_ANIM_LOOKDOWN ? 500 : 200;
         character->animation_state = slot;
         character->animation_time_ms=0.0f;
     }
@@ -546,11 +558,20 @@ static void pose_character(SCCharacter *character, SCAnimationSlot slot, float d
     } else {
         if (dt<0.0f) dt=0.0f;
         if (dt>0.1f) dt=0.1f;
-        character->animation_time_ms += dt*1000.0f;
+        float elapsed = dt*1000;
+        /* Blend the displayed pose toward frame zero. Using the remaining
+           interval keeps the blend linear even if a transition is interrupted. */
+        if (data->remaining_ms > 0) {
+            blend = fminf(1, elapsed / data->remaining_ms);
+            float used = fminf(elapsed, data->remaining_ms);
+            elapsed -= used;
+            data->remaining_ms -= used;
+        }
+        character->animation_time_ms += elapsed;
     }
     {
         float duration=(float)anim->frame_count*(float)anim->frame_time_ms;
-        if (slot == SC_ANIM_JUMP || slot == SC_ANIM_FALL) {
+        if (slot == SC_ANIM_JUMP || slot == SC_ANIM_FALL || slot == SC_ANIM_DEATH || slot == SC_ANIM_SHOCK) {
             float last_frame = duration - anim->frame_time_ms;
             if (character->animation_time_ms > last_frame)
                 character->animation_time_ms = last_frame;
@@ -562,6 +583,18 @@ static void pose_character(SCCharacter *character, SCAnimationSlot slot, float d
         frame1=(frame0+1)%anim->frame_count;
     }
     local=data->local_matrices; world=data->world_matrices;
+    if (hero && !data->previous)
+        data->previous = malloc((data->num_bones*4+3)*sizeof(float));
+    float *history = hero ? data->previous : NULL;
+    for (i=0;i<3;i++) {
+        float a = anim->movement[frame0*3+i];
+        root[i] = a + fraction*(anim->movement[frame1*3+i]-a);
+        if (history) {
+            float *prev = history + data->num_bones*4+i;
+            if (blend < 1) root[i] = *prev + blend*(root[i]-*prev);
+            *prev = root[i];
+        }
+    }
     bone_pos=data->bone_positions; visited=data->visited; skinned=data->skinned;
     memset(world,0,(size_t)data->num_bones*9*sizeof(float));
     memset(bone_pos,0,(size_t)data->num_bones*3*sizeof(float));
@@ -571,6 +604,11 @@ static void pose_character(SCCharacter *character, SCAnimationSlot slot, float d
         const float *q0=&anim->quaternions[((size_t)b*anim->frame_count+frame0)*4];
         const float *q1=&anim->quaternions[((size_t)b*anim->frame_count+frame1)*4];
         quaternion_slerp(q0,q1,fraction,q);
+        if (history) {
+            float *prev = history + b*4;
+            if (blend < 1) quaternion_slerp(prev,q,blend,q);
+            memcpy(prev,q,sizeof(q));
+        }
         quaternion_to_matrix(q,&local[b*9]);
     }
     memcpy(world, local, 9 * sizeof(float));
@@ -601,22 +639,30 @@ static void pose_character(SCCharacter *character, SCAnimationSlot slot, float d
         skinned[k+1]=acc1;
         skinned[k+2]=acc2;
     }
-    /* Root motion in an animation can shift the mesh; keep it centered over the player and grounded. */
-    pose_min_x=pose_max_x=skinned[0];
-    pose_min_y=skinned[1];
-    for (i=1;i<data->num_vertices;i++) {
-        if (skinned[i*3]<pose_min_x) pose_min_x=skinned[i*3];
-        if (skinned[i*3]>pose_max_x) pose_max_x=skinned[i*3];
-        if (skinned[i*3+1]<pose_min_y) pose_min_y=skinned[i*3+1];
+    /* Gameplay projects Y horizontally and Z vertically. Keep the authored
+       root translation, independent of limb extremes and instance order. */
+    if (!painter_sort) {
+        character->pose_center_x = -root[0];
+        character->pose_min_y = -root[1];
+        character->pose_z = root[2];
+    } else {
+        character->pose_z = 0;
+        pose_min_x=pose_max_x=skinned[0];
+        pose_min_y=skinned[1];
+        for (i=1;i<data->num_vertices;i++) {
+            if (skinned[i*3]<pose_min_x) pose_min_x=skinned[i*3];
+            if (skinned[i*3]>pose_max_x) pose_max_x=skinned[i*3];
+            if (skinned[i*3+1]<pose_min_y) pose_min_y=skinned[i*3+1];
+        }
+        character->pose_center_x=(pose_min_x+pose_max_x)*0.5f;
+        character->pose_min_y=pose_min_y;
     }
-    character->pose_center_x=(pose_min_x+pose_max_x)*0.5f;
-    character->pose_min_y=pose_min_y;
     for (i=0;i<data->num_faces*3;i++) {
         SCCharVertex *v=&character->corners[i];
         int source=data->faces[i];
-        v->x=skinned[source*3]-(pose_min_x+pose_max_x)*0.5f;
-        v->y=skinned[source*3+1]-pose_min_y;
-        v->z=skinned[source*3+2];
+        v->x=skinned[source*3]-character->pose_center_x;
+        v->y=skinned[source*3+1]-character->pose_min_y;
+        v->z=skinned[source*3+2]+character->pose_z;
         v->u=data->uvs[i*2];
         v->v=1.0f-data->uvs[i*2+1];
     }
@@ -637,7 +683,7 @@ int sc_character_bone_position(const SCCharacter *character, int bone, float out
     if (!data || !out || bone<0 || bone>=data->num_bones || !data->bone_positions) return -1;
     out[0]=data->bone_positions[bone*3]-character->pose_center_x;
     out[1]=data->bone_positions[bone*3+1]-character->pose_min_y;
-    out[2]=data->bone_positions[bone*3+2];
+    out[2]=data->bone_positions[bone*3+2]+character->pose_z;
     return 0;
 }
 

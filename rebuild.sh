@@ -1,8 +1,8 @@
 #!/bin/bash
 # Пересборка игры: EBOOT.PBP + дистрибутив dist/PSP.
-#   ./rebuild.sh            — только сборка (BUILD_NUM по умолчанию 132)
-#   BUILD_NUM=132 ./rebuild.sh
-#   DEBUG=1 BUILD_NUM=132 ./rebuild.sh — профайлер фаз кадра включён (sc_prof.c)
+#   ./rebuild.sh            — только сборка (BUILD_NUM по умолчанию 133)
+#   BUILD_NUM=133 ./rebuild.sh
+#   DEBUG=1 BUILD_NUM=133 ./rebuild.sh — профайлер фаз кадра включён (sc_prof.c)
 # Оригинальные данные игры должны лежать в game-data/game/data (или в
 # SUPERCOW_DATA), извлечённый Xbox 360 Content — в ref-xbox360/*/Content
 # (или в SUPERCOW_XBOX_CONTENT); ассеты в репозиторий не входят.
@@ -13,7 +13,7 @@ cd "$HERE"
 
 export PSPDEV="${PSPDEV:-$HOME/pspdev}"
 export PATH="$PSPDEV/bin:$PATH"
-N="${BUILD_NUM:-132}"
+N="${BUILD_NUM:-133}"
 # DEBUG=1 -> SC_PROFILE=1 for the PSP binary (host unit tests stay -O2).
 if [ "${DEBUG:-0}" = "1" ]; then export SC_PROFILE=1; fi
 

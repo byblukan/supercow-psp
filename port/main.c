@@ -86,6 +86,7 @@ static void *dyn_target = NULL; /* DYN_W x DYN_H x 4 VRAM, at boot */
 static SCLevel level;
 static SCGame game;
 static SCCharacter cow;
+static float cow_shock_time;
 static float cow_center_y, cow_floor_z, cow_height_scale;
 typedef struct {
     const char *name;
@@ -94,7 +95,7 @@ typedef struct {
     int tex_ok;
     float center, floor, width, height;
     const char *manifest;
-    const char *clips[SC_ANIM_COUNT];
+    const char *clips[SC_ENEMY_ANIM_COUNT];
     int frontal;
 } EnemyModel;
 static EnemyModel enemy_models[] = {
@@ -1829,6 +1830,7 @@ static void load_cow(int gameplay)
             load_banjo();
         }
         if (gameplay) {
+            cow_shock_time = 0;
             /* CMainHero BT_WALK plays cow_beg.anm; cow_walk.anm is a
                different (all-fours) clip whose legs fold under the body. */
             walk_rc = sc_character_load_animation(&cow,
@@ -1837,8 +1839,13 @@ static void load_cow(int gameplay)
                 "characters/cow_jump_up.anm", SC_ANIM_JUMP);
             fall_rc = sc_character_load_animation(&cow,
                 "characters/cow_jump_down.anm", SC_ANIM_FALL);
+            sc_character_load_animation(&cow, "characters/cow_liana.anm", SC_ANIM_LIANA);
+            sc_character_load_animation(&cow, "characters/cow_lookdown.anm", SC_ANIM_LOOKDOWN);
+            sc_character_load_animation(&cow, "characters/cow_shock.anm", SC_ANIM_SHOCK);
+            sc_character_load_animation(&cow, "characters/cow_death.anm", SC_ANIM_DEATH);
         }
-        sc_character_update_animation(&cow, SC_ANIM_STAND, 0.0f);
+        if (gameplay) sc_character_update_depth_pose(&cow, SC_ANIM_STAND, 0);
+        else sc_character_update_animation(&cow, SC_ANIM_STAND, 0.0f);
     }
     cow_ok = model_rc == 0 && tex_rc == 0 && cow.num_faces > 0 && cow.num_faces * 3 <= MAX_COW_TVERTS;
     if (cow_ok) {
@@ -2113,7 +2120,7 @@ static void load_enemy_model_at(unsigned int i)
 
     snprintf(path, sizeof(path), "characters/%s.skl", model->manifest);
     if (sc_character_load_skeleton(character, path) != 0) return;
-    for (int slot = 0; slot < SC_ANIM_COUNT; ++slot) {
+    for (int slot = 0; slot < SC_ENEMY_ANIM_COUNT; ++slot) {
         if (!strcmp(model->clips[slot], "none")) continue;
         snprintf(path, sizeof(path), "characters/%s.anm", model->clips[slot]);
         if (sc_character_load_animation(character, path, slot) != 0) {
@@ -2131,7 +2138,7 @@ static void load_enemy_model_at(unsigned int i)
     model->tex_ok = sc_tex_load_rgba(path, &model->tex) == 0;
     log_line("supercow_level.log", "enemy tex %s ok=%d",
              model->name, model->tex_ok);
-    sc_character_update_animation(character, SC_ANIM_STAND, 0.0f);
+    sc_character_sample_pose(character, SC_ANIM_STAND, 0);
     /* Hanging spiders and the rooted flycatcher face the camera. */
     model->frontal = !strcmp(model->manifest, "spider") || !strcmp(model->name, "flycatcher");
     min_y = max_y = model->frontal ? character->corners[0].x : character->corners[0].y;
@@ -6411,8 +6418,14 @@ static void level_update(const SceCtrlData *pad, unsigned int pressed, float dt)
     }
     if (cow_ok) {
         SCAnimationSlot pose = SC_ANIM_STAND;
-        if (!game.on_ground) pose = game.vy > 0.0f ? SC_ANIM_JUMP : SC_ANIM_FALL;
+        if (game.sound_events & ((SC_EVENT(HURT7) << 1) - SC_EVENT(HURT))) cow_shock_time = 0.5f;
+        else cow_shock_time = fmaxf(0, cow_shock_time - dt);
+        if (game.death_timer > 0) pose = SC_ANIM_DEATH;
+        else if (cow_shock_time > 0) pose = SC_ANIM_SHOCK;
+        else if (game.on_liana) pose = SC_ANIM_LIANA;
+        else if (!game.on_ground) pose = game.vy > 0.0f ? SC_ANIM_JUMP : SC_ANIM_FALL;
         else if (fabsf(game.vx) > 1.0f) pose = SC_ANIM_WALK;
+        else if (down && !move_left && !move_right) pose = SC_ANIM_LOOKDOWN;
         sc_character_update_depth_pose(&cow, pose, dt);
     }
     sc_camera_follow(&level_camera, &game, dt, down && !move_left && !move_right);
