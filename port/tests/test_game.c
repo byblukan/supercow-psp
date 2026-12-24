@@ -144,9 +144,10 @@ int main(void)
 
     strcpy(platform_objects[1].name, "bridge");
     assert(sc_game_init(&platform_game, &platform_level) == 0);
-    for (i = 0; i < 30; i++)
+    /* Four-unit span at quarter length: 0.1 units of settled sag. */
+    for (i = 0; i < 180; i++)
         sc_game_update(&platform_game, &platform_level, 1.0f / 60.0f, 0, 0, 0, 0);
-    assert(platform_game.on_ground && fabsf(platform_game.y - 8.8f) < 0.001f);
+    assert(platform_game.on_ground && fabsf(platform_game.y - 8.7f) < 0.001f);
     sc_game_free(&platform_game);
 
     strcpy(platform_objects[1].name, "trampo4");

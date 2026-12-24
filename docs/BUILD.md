@@ -78,13 +78,13 @@ export SUPERCOW_DATA="/путь/к/SuperCow/game/data"
 | `PSPDEV` | Каталог инструментов PSP | `$HOME/pspdev` |
 | `SUPERCOW_DATA` | Файлы ПК-версии | `game-data/game/data` |
 | `SUPERCOW_XBOX_CONTENT` | Ресурсы Xbox 360 | Первый найденный `ref-xbox360/*/Content` |
-| `BUILD_NUM` | Номер сборки в журнале | `134` |
+| `BUILD_NUM` | Номер сборки в журнале | `137` |
 | `DEBUG=1` или `SC_PROFILE=1` | Профилирование фаз кадра | Выключено |
 
 Для проверки уровней ПК при наличии ресурсов Xbox вызовите сборщик напрямую. Параметр `--pc-levels` влияет только на уровни.
 
 ```bash
-python3 tools/build_dist.py --build-num 134 --stage 1 --level level01.lev --replace-dist --pc-levels
+python3 tools/build_dist.py --build-num 137 --stage 1 --level level01.lev --replace-dist --pc-levels
 ```
 
 ## Если сборка не удалась

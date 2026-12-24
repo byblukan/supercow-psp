@@ -141,9 +141,11 @@ typedef struct {
 
 /* Runtime ping-pong state for a moving level object. */
 typedef struct {
-    float phase;
-    float direction;
-    float speed;
+    /* A bridge never uses the moving platform's ping-pong state. */
+    union {
+        struct { float phase, direction, speed; };
+        struct { float bridge_last, bridge_start, bridge_load; };
+    };
     float offset_x, offset_y;
     float delta_x, delta_y;
     int moving;
@@ -297,6 +299,16 @@ typedef struct {
     int liana_index;             /* object index of the current liana */
     float fall_speed_before_land;/* vy just before touchdown (fruit trees) */
 } SCGame;
+
+/* bridge0 is 64 px and bridge1 is 32 px at 32 px per world unit. */
+#define SC_BRIDGE_CAP 2.0f
+#define SC_BRIDGE_DECK 1.2f
+typedef struct { float span, curvature; } SCBridge;
+SCBridge sc_bridge_profile(const SCGamePlatform *p, float width, float now);
+static inline float sc_bridge_drop(SCBridge b, float x)
+{
+    return x > 0 && x < b.span ? b.curvature * x * (b.span - x) : 0.0f;
+}
 
 typedef struct {
     float x, y, length, angle;

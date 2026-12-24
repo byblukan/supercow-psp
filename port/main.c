@@ -64,8 +64,7 @@ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #define MAX_COW_TVERTS (4096)
 #define MAX_SPRITE_TVERTS (4096)
 #define MAX_OBJECT_SPRITE_TVERTS (2048)
-#define COW_RENDER_SCALE_X      (1.30f)
-#define COW_RENDER_SCALE_Y      (0.95f)
+#define COW_FALLBACK_SCALE (0.95f)
 
 typedef struct {
     unsigned int color;
@@ -87,7 +86,7 @@ static SCLevel level;
 static SCGame game;
 static SCCharacter cow;
 static float cow_shock_time;
-static float cow_center_y, cow_floor_z, cow_height_scale;
+static float cow_center_y, cow_floor_z, cow_scale;
 typedef struct {
     const char *name;
     SCCharacter character;
@@ -189,20 +188,11 @@ static TVertex cow_tverts[MAX_COW_TVERTS] __attribute__((aligned(16)));
    (model space, drum head on the -Y face) takes the same yaw. */
 #define MENU_YAW_CA (-0.3420f)   /* cos(110 deg) */
 #define MENU_YAW_SA (0.9397f)    /* sin(110 deg) */
-/* Fixed screen-plane rotation/offset of the banjo (rigid prop, as in
-   the original: drawn with heroMenu.rotmatrix*matrix while the
-   cow_banjo clip plays the hands around it).  The mesh's own
-   drum->tip vector already rises ~15 deg in this projection; the
-   original menu framing (drum on the belly at the cow's right,
-   neck up-right ~22 deg, headstock clear of the silhouette on the
-   viewer's right) needs another +7 deg and a rightward shift:
-   drum centre lands at PSP ~(139,150), tip at ~(192,128) on the
-   480x272 menu frame, the neck passing just over the fretting
-   wrist (bone 23) with the strumming wrist (bone 17) on the drum. */
+/* Rotate the banjo around its drum. Keep the grip offset in model
+   units so it scales with the hands (previously 0.55 at 1.30x). */
 #define BANJO_TILT_CA (0.9925f)  /* cos(7 deg) */
 #define BANJO_TILT_SA (0.1219f)  /* sin(7 deg) */
-#define BANJO_OFF_X (0.5500f)    /* world units right of model-space placement */
-#define BANJO_OFF_Y (0.0000f)    /* world units up from model-space placement */
+#define BANJO_OFF_X (0.423077f)
 static SCCharVertex *banjo_corners;
 static int banjo_count;
 static SCTex banjo_tex;
@@ -1852,7 +1842,8 @@ static void load_cow(int gameplay)
         float min_y = cow.corners[0].y, max_y = min_y;
         float min_z = cow.corners[0].z, max_z = min_z;
         int i;
-        /* Anchor every pose to the same neutral model bounds. */
+        /* Fit the neutral pose once. Use one scale for both screen axes
+           across all clips so poses retain their authored proportions. */
         for (i = 1; i < cow.num_faces * 3; i++) {
             min_y = fminf(min_y, cow.corners[i].y);
             max_y = fmaxf(max_y, cow.corners[i].y);
@@ -1861,8 +1852,8 @@ static void load_cow(int gameplay)
         }
         cow_center_y = (min_y + max_y) * 0.5f;
         cow_floor_z = min_z;
-        cow_height_scale = max_z - min_z > 0.5f ?
-                           SC_PLAYER_HEIGHT / (max_z - min_z) : COW_RENDER_SCALE_Y;
+        cow_scale = max_z - min_z > 0.5f ?
+                           SC_PLAYER_HEIGHT / (max_z - min_z) : COW_FALLBACK_SCALE;
     }
     else log_line("supercow_level.log", "cow model rc=%d err=%s tex rc=%d faces=%d",
                   model_rc, sc_character_error(), tex_rc, cow.num_faces);
@@ -2847,10 +2838,13 @@ static void draw_platforms(int layer, int l2_mode)
 static void draw_bridges(int layer)
 {
     int type, i, k;
+    if (obj_bridge_off[0] == obj_bridge_off[1]) return;
+    float half_view = (SCR_WIDTH * 0.5f + 12) / cam_zoom;
+    float wx0 = cam_x - half_view, wx1 = cam_x + half_view;
     for (type = 0; type < 2; type++) {
         int n = 0;
         float tile_width = (float)bridge_tex[type].w / 32.0f;
-        float cap_width = (float)bridge_tex[0].w / 32.0f;
+        float cap_width = SC_BRIDGE_CAP;
         if (!bridge_tex_ok[type]) continue;
         for (k = obj_bridge_off[0]; k < obj_bridge_off[1]; k++) {
             i = obj_list[k];
@@ -2865,7 +2859,7 @@ static void draw_bridges(int layer)
             top = obj->rect[1] > obj->rect[3] ? obj->rect[1] : obj->rect[3];
             world_to_screen(left, bottom, &sx0, &sy0);
             world_to_screen(right, top, &sx1, &sy1);
-            if (sx1 < -12 || sx0 > SCR_WIDTH + 12 || sy0 < -12 || sy1 > SCR_HEIGHT + 12)
+            if (sx1 < -12 || sx0 > SCR_WIDTH + 12 || sy0 + (right - left) * (cam_zoom / 15.0f) < -12 || sy1 > SCR_HEIGHT + 12)
                 continue;
             if (type == 0) {
                 n = push_trect_buffer(strip_vertices, MAX_SPRITE_TVERTS,
@@ -2876,13 +2870,24 @@ static void draw_bridges(int layer)
                                           right - cap_width, bottom, right, top,
                                           1.0f, 1.0f, 0.0f, 0.0f, n);
             } else {
-                float x;
+                SCBridge b = sc_bridge_profile(&game.platforms[i], right - left, game.swing_time);
+                float drop0 = 0, x;
                 for (x = left + cap_width; x < right - cap_width &&
                      n + 6 <= MAX_SPRITE_TVERTS; x += tile_width) {
                     float x1 = x + tile_width < right - cap_width ? x + tile_width : right - cap_width;
-                    n = push_trect_buffer(strip_vertices, MAX_SPRITE_TVERTS,
-                                          x, bottom, x1, top, 0.0f, 1.0f,
-                                          (x1 - x) / tile_width, 0.0f, n);
+                    float drop1 = sc_bridge_drop(b, x1 - (left + cap_width));
+                    if (x1 >= wx0 && x <= wx1) {
+                        TVertex *v = strip_vertices + n;
+                        n = push_trect_buffer(strip_vertices, MAX_SPRITE_TVERTS,
+                                              x, bottom - drop0, x1, top - drop1,
+                                              0, 1, (x1 - x) / tile_width, 0, n);
+                        /* Shear both triangles together, sharing the edge
+                           height with the next plank. No extra draw calls. */
+                        float dy = (drop1 - drop0) * cam_zoom;
+                        v[1].y += dy;
+                        v[5].y -= dy;
+                    }
+                    drop0 = drop1;
                 }
             }
             }
@@ -5076,8 +5081,8 @@ static void draw_cow_yaw(float ca, float sa)
         float rx = src->x * ca - src->y * sa;
         float ry = src->x * sa + src->y * ca;
         /* cow_stand/cow_walk have feet at -Z, head at +Z, front at -Y */
-        float wx = game.x + game.death_dx + (-(ry - ry_center)) * COW_RENDER_SCALE_X * (float)game.facing;
-        float wy = game.y + game.death_dy + (src->z - cow_floor_z) * cow_height_scale;
+        float wx = game.x + game.death_dx + (-(ry - ry_center)) * cow_scale * (float)game.facing;
+        float wy = game.y + game.death_dy + (src->z - cow_floor_z) * cow_scale;
         world_to_screen(wx, wy, &sx, &sy);
         sz = rx * (float)game.facing * 0.1f;
         if (sz < -0.9f) sz = -0.9f;
@@ -5127,8 +5132,8 @@ static void draw_cow(void)
 static void banjo_project(float x, float y, float z, float *px, float *py)
 {
     float ry = x * MENU_YAW_SA + y * MENU_YAW_CA;
-    *px = -(ry - cow_center_y * MENU_YAW_CA) * COW_RENDER_SCALE_X;
-    *py = (z - cow_floor_z) * cow_height_scale;
+    *px = -(ry - cow_center_y * MENU_YAW_CA) * cow_scale;
+    *py = (z - cow_floor_z) * cow_scale;
 }
 
 static void draw_banjo(void)
@@ -5137,6 +5142,8 @@ static void draw_banjo(void)
     float hand_l[3], hand_r[3];
     int tracked;
     float shift_strum = 0.0f, shift_grip = 0.0f;
+    float wxc, wyc;
+    float grip_offset = BANJO_OFF_X * cow_scale;
     if (!banjo_ok || !banjo_corners) return;
     count = banjo_count;
     if (count <= 0 || count > MAX_COW_TVERTS) return;
@@ -5177,21 +5184,19 @@ static void draw_banjo(void)
        frame by frame - like the original, the clip plays the hands
        around a banjo fixed to the hero root.  Only the depth layering
        below tracks the wrists, so the hands stay in front. */
+    banjo_project(-0.10f, -0.50f, 0.95f, &wxc, &wyc);
     for (i = 0; i < count; i++) {
         const SCCharVertex *src = &banjo_corners[i];
         float sx, sy, sz;
         float rx = src->x * MENU_YAW_CA - src->y * MENU_YAW_SA;
         float wx0, wy0, wx, wy;
-        float ry_c = -0.10f * MENU_YAW_SA - 0.50f * MENU_YAW_CA;
-        float wxc = -(ry_c - cow_center_y * MENU_YAW_CA) * COW_RENDER_SCALE_X;
-        float wyc = (0.95f - cow_floor_z) * cow_height_scale;
         float dx, dy, rx2, rz2;
         banjo_project(src->x, src->y, src->z, &wx0, &wy0);
         dx = wx0 - wxc; dy = wy0 - wyc;
         rx2 = dx * BANJO_TILT_CA - dy * BANJO_TILT_SA;
         rz2 = dx * BANJO_TILT_SA + dy * BANJO_TILT_CA;
-        wx = game.x + (wxc + rx2 + BANJO_OFF_X) * (float)game.facing;
-        wy = game.y + wyc + rz2 + BANJO_OFF_Y;
+        wx = game.x + (wxc + rx2 + grip_offset) * (float)game.facing;
+        wy = game.y + wyc + rz2;
         world_to_screen(wx, wy, &sx, &sy);
         /* drum head (-Y face) is naturally closer after the yaw;
            per-vertex depth shift along the drum->tip axis layers the

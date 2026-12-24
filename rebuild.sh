@@ -1,8 +1,8 @@
 #!/bin/bash
 # Пересборка игры: EBOOT.PBP + дистрибутив dist/PSP.
-#   ./rebuild.sh            — только сборка (BUILD_NUM по умолчанию 134)
-#   BUILD_NUM=134 ./rebuild.sh
-#   DEBUG=1 BUILD_NUM=134 ./rebuild.sh — профайлер фаз кадра включён (sc_prof.c)
+#   ./rebuild.sh            — только сборка (BUILD_NUM по умолчанию 137)
+#   BUILD_NUM=137 ./rebuild.sh
+#   DEBUG=1 BUILD_NUM=137 ./rebuild.sh — профайлер фаз кадра включён (sc_prof.c)
 # Оригинальные данные игры должны лежать в game-data/game/data (или в
 # SUPERCOW_DATA), извлечённый Xbox 360 Content — в ref-xbox360/*/Content
 # (или в SUPERCOW_XBOX_CONTENT); ассеты в репозиторий не входят.
@@ -13,7 +13,7 @@ cd "$HERE"
 
 export PSPDEV="${PSPDEV:-$HOME/pspdev}"
 export PATH="$PSPDEV/bin:$PATH"
-N="${BUILD_NUM:-134}"
+N="${BUILD_NUM:-137}"
 # DEBUG=1 -> SC_PROFILE=1 for the PSP binary (host unit tests stay -O2).
 if [ "${DEBUG:-0}" = "1" ]; then export SC_PROFILE=1; fi
 
@@ -57,7 +57,7 @@ if [ "${1:-}" = "--test" ]; then
   gcc -O2 -Wall -Iport port/tests/test_playthrough.c port/sc_game.c port/sc_level.c -lm -o "$T/test_playthrough"
   "$T/test_playthrough" "$LEVELS/1/level01.lev"
   # Keep the default 48-level run intact. Verify a second route through 7-5.
-  gcc -O2 -Wall -DPT_JUMP_INTERVAL=46 -Iport port/tests/test_playthrough.c port/sc_game.c port/sc_level.c -lm -o "$T/test_route75"
+  gcc -O2 -Wall -DPT_JUMP_INTERVAL=44 -Iport port/tests/test_playthrough.c port/sc_game.c port/sc_level.c -lm -o "$T/test_route75"
   "$T/test_route75" "$LEVELS/7/level05.lev"
   gcc -O2 -Wall -Iport port/tests/test_enemy_poses.c port/sc_character.c port/sc_game.c -lm -o "$T/test_enemy_poses"
   "$T/test_enemy_poses" "$PACKAGE/characters"

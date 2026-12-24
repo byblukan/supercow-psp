@@ -3213,8 +3213,12 @@ void sc_game_reset(SCGame *game)
         int i;
         for (i = 0; i < game->object_count; i++) {
             SCGamePlatform *platform = &game->platforms[i];
-            platform->phase = 0.0f;
-            platform->direction = 1.0f;
+            if (platform->moving) {
+                platform->phase = 0.0f;
+                platform->direction = 1.0f;
+            } else {
+                platform->bridge_last = platform->bridge_start = platform->bridge_load = 0;
+            }
             platform->offset_x = 0.0f;
             platform->offset_y = 0.0f;
             platform->delta_x = 0.0f;
@@ -3432,6 +3436,39 @@ static float solid_ceiling(const SCGame *game, const SCLevel *level, int object_
     return ceiling_y;
 }
 
+/* CBridgeObj.Physics: base sag = span / 30, 8 rad/s oscillation,
+   two-second linear decay. Evaluate only on contact or while visible.
+   Use continuous X so the last fractional plank meets the fixed cap. */
+SCBridge sc_bridge_profile(const SCGamePlatform *p, float width, float now)
+{
+    SCBridge b = { width - 2 * SC_BRIDGE_CAP, 0 };
+    if (b.span <= 0) return b;
+    float scale = 1.0f;
+    if (p && p->bridge_load > 0) {
+        float age = now - p->bridge_last;
+        if (age < 2.0f)
+            scale += p->bridge_load * (1.0f - age * 0.5f) *
+                     (0.5f - 0.5f * sinf((now - p->bridge_start) * 8.0f));
+    }
+    b.curvature = (4.0f / 30.0f) * scale / b.span;
+    return b;
+}
+
+static float bridge_contact(SCGamePlatform *p, float width, float x,
+                            float now, int excite)
+{
+    float span = width - 2 * SC_BRIDGE_CAP;
+    x -= SC_BRIDGE_CAP;
+    if (x <= 0 || x >= span) return 0;
+    if (excite) {
+        if (p->bridge_load == 0 || now - p->bridge_last > 1.0f)
+            p->bridge_start = now;
+        p->bridge_last = now;
+        p->bridge_load = 2.0f * fminf(x, span - x) / span;
+    }
+    return sc_bridge_drop(sc_bridge_profile(p, width, now), x);
+}
+
 static void move_vertical(SCGame *game, const SCLevel *level, float dt, float old_x)
 {
     float old_y = game->y;
@@ -3568,13 +3605,22 @@ static void move_vertical(SCGame *game, const SCLevel *level, float dt, float ol
                 }
                 continue;
             }
-            overlaps_x = game->x + SC_PLAYER_HALF_WIDTH > left &&
-                         game->x - SC_PLAYER_HALF_WIDTH < right;
+            /* CMainHero tests the foot point on semirigid ledges.
+               Using the body width here nearly closes the well in 1-1. */
+            int bridge = !strcmp(obj->name, "bridge");
+            if (bridge || !strcmp(obj->name, "semirigid"))
+                overlaps_x = game->x >= left && game->x <= right;
+            else
+                overlaps_x = game->x + SC_PLAYER_HALF_WIDTH > left &&
+                             game->x - SC_PLAYER_HALF_WIDTH < right;
             /* Xbox SuperCowGame case 24 offsets the obstacle, leaving
                the rail above the walking surface. */
-            if (strcmp(obj->name, "bridge") == 0) {
-                top -= 1.2f;
-                bottom -= 1.2f;
+            if (bridge) {
+                top -= SC_BRIDGE_DECK;
+                bottom -= SC_BRIDGE_DECK;
+                /* Keep contact as the deck rises, even on shallow bridges. */
+                if (was_on_ground && game->support_object == i && old_y < bottom)
+                    bottom = old_y;
             }
             if (overlaps_x &&
                 ((old_y + 0.001f >= top && next_y <= top + 0.001f) ||
@@ -3583,6 +3629,10 @@ static void move_vertical(SCGame *game, const SCLevel *level, float dt, float ol
                    old_y >= top - 0.5f ||
                    (old_y == game->spawn_y && old_x == game->spawn_x &&
                     top - old_y <= SC_PLAYER_HEIGHT))))) {
+                if (bridge)
+                    top -= bridge_contact(&game->platforms[i], right - left,
+                                          game->x - left, game->swing_time,
+                                          !was_on_ground || game->x != old_x);
                 int trampoline = is_trampoline(obj->name);
                 if (top > landing_y + 0.001f) {
                     landing_y = top;

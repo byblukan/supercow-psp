@@ -241,15 +241,76 @@ int main(int argc, char **argv)
         sc_game_reset(&game);
         game.x = (o->rect[0] + o->rect[2]) * 0.5f;
         game.y = o->rect[1] + 2.0f;
-        for (frame = 0; frame < 60; frame++)
+        float span = o->rect[2] - o->rect[0] - 4.0f;
+        float rest = o->rect[1] - 1.2f - span / 30.0f;
+        float lowest = rest;
+        int landed = 0;
+        for (frame = 0; frame < 180; frame++) {
             sc_game_update(&game, &level, 1.f/60, 0, 0, 0, 0);
-        if (!game.on_ground || game.support_object != i ||
-            fabsf(game.y - (o->rect[1] - 1.2f)) > 0.001f) {
-            fprintf(stderr, "FAIL: bridge deck landing at %.3f\n", game.y);
+            if (!landed && !game.on_ground) continue;
+            landed = 1;
+            SCBridge b = sc_bridge_profile(&game.platforms[i], span + 4, game.swing_time);
+            float deck = o->rect[1] - 1.2f - sc_bridge_drop(b, span * 0.5f);
+            if (!game.on_ground || game.support_object != i ||
+                fabsf(game.y - deck) > 0.001f || sc_bridge_drop(b, 0) != 0 ||
+                sc_bridge_drop(b, span) != 0) {
+                fprintf(stderr, "FAIL: bridge support frame %d y=%.3f\n", frame, game.y);
+                return 1;
+            }
+            if (game.y < lowest) lowest = game.y;
+        }
+        if (!landed || lowest > rest - 0.5f || fabsf(game.y - rest) > 0.001f) {
+            fprintf(stderr, "FAIL: bridge oscillation or decay at %.3f\n", game.y);
             return 1;
         }
-        printf("PASS: real bridge deck y=%.2f\n", game.y);
+        printf("PASS: real bridge low=%.2f settled=%.2f\n", lowest, game.y);
+        /* Cross the span from the left anchor without jumping. */
+        game.x = o->rect[0] + 1.5f;
+        game.y = o->rect[1] - SC_BRIDGE_DECK;
+        for (frame = 0; frame < 300 && game.x < o->rect[2] - 1.5f; frame++) {
+            sc_game_update(&game, &level, 1.f/60, 0, 1, 0, 0);
+            if (game.x > o->rect[0] + 7 && game.x < o->rect[2] - 4 &&
+                (!game.on_ground || game.support_object != i)) {
+                fprintf(stderr, "FAIL: bridge walk lost support x=%.3f y=%.3f\n", game.x, game.y);
+                return 1;
+            }
+        }
+        if (game.x < o->rect[2] - 1.5f || game.platforms[i].bridge_last < game.swing_time - 0.2f) {
+            fprintf(stderr, "FAIL: walking did not excite the bridge\n");
+            return 1;
+        }
+        sc_game_reset(&game);
+        game.x = (o->rect[0] + o->rect[2]) * 0.5f;
+        game.y = o->rect[3] - 1.5f;
+        sc_game_update(&game, &level, 1.f/60, 0, 0, 0, 0);
+        if (game.support_object == i || game.platforms[i].bridge_load != 0) {
+            fprintf(stderr, "FAIL: bridge caught player below deck\n");
+            return 1;
+        }
     }
+    /* Level 1-1 well. Drop just inside each lip, then through the gap
+       off center on both sides. The spring is under the right side. */
+    const float drops[] = { -286.34f, -283.61f, -286.14f, -283.81f };
+    for (int i = 0; i < 4; ++i) {
+        sc_game_reset(&game);
+        game.x = drops[i];
+        game.y = 6.0f;
+        int entered = 0, exited = 0;
+        for (frame = 0; frame < 120; ++frame) {
+            sc_game_update(&game, &level, 1.f/60, 0, 0, 0, 0);
+            if (game.y < 3.5f) entered = 1;
+            if (entered && game.y > 4.33f) exited = 1;
+        }
+        if (i < 2 ? (entered || !game.on_ground || fabsf(game.y - 4.33f) > 0.001f)
+                  : (!entered || (i == 3 && !exited))) {
+            fprintf(stderr, "FAIL: well x=%.2f y=%.2f entered=%d exited=%d\n",
+                    drops[i], game.y, entered, exited);
+            sc_game_free(&game);
+            sc_level_free(&level);
+            return 1;
+        }
+    }
+    puts("PASS: well rims, off-center entry and spring exit");
     sc_game_free(&game);
     sc_level_free(&level);
     if (test_collision_limits()) return 1;
