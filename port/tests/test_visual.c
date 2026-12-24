@@ -5,6 +5,13 @@
 
 int main(void)
 {
+    int cycle = 0;
+    assert(!sc_salute_ready(5, 100) && !sc_salute_ready(6, 99));
+    assert(sc_salute_ready(6, 100));
+    assert(sc_salute_age(0, 0, &cycle) == 0 && cycle == 0);
+    assert(sc_salute_age(0.49f, 1, &cycle) < 0);
+    assert(sc_salute_age(0.5f, 1, &cycle) == 0);
+    assert(sc_salute_age(1.4f, 0, &cycle) == 0 && cycle == 1);
     /* Rightward travel increases U and decreases sprite screen X.
        Wind also moves both kinds of plane when the camera is still. */
     for (int dir = -1; dir <= 1; dir += 2) {

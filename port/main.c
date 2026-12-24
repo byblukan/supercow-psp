@@ -5302,6 +5302,7 @@ static float ending_exit_timer = 0.0f;
 static int comic_line_index = 0;
 static float comic_anim = 0.0f;
 static int stats_rows_shown = 0;
+static float stats_salute_start;
 static int stats_salute_stage = 0;   /* 0 none, 1 first salute played, 2 done */
 
 /* menu group */
@@ -6454,14 +6455,15 @@ static void stats_update(unsigned int pressed)
         stats_rows_shown++;
     }
     /* 100% completeness flourish (StatsScreen ExpSalute) */
-    if (stats_salute_stage == 0 && stats_rows_shown >= 6 &&
-        stats_completeness() == 100) {
+    if (stats_salute_stage == 0 &&
+        sc_salute_ready(stats_rows_shown, stats_completeness())) {
+        stats_salute_start = screen_time;
 #ifdef SC_ENABLE_AUDIO
         sc_audio_sfx_load(SC_SFX_EXPSALUTE1);
 #endif
         play_sfx(SC_SFX_EXPSALUTE1);
         stats_salute_stage = 1;
-    } else if (stats_salute_stage == 1 && screen_time >= 3.5f) {
+    } else if (stats_salute_stage == 1 && screen_time - stats_salute_start >= 0.5f) {
 #ifdef SC_ENABLE_AUDIO
         sc_audio_sfx_load(SC_SFX_EXPSALUTE2);
 #endif
@@ -7199,6 +7201,46 @@ static int draw_stats_snail_icon(float cx, float feet_y, float box_w, float box_
     return 1;
 }
 
+/* Two bounded bursts behind the panel. Rotate one unit vector by
+   15 degrees per spark instead of evaluating 24 pairs of trig functions. */
+static void draw_stats_salute(float elapsed)
+{
+    static const unsigned colors[] = { 0x0053d9ff, 0x00ffdf58, 0x00af69ff, 0x008aff89 };
+    FXBatch b = {0};
+    for (int side = 0; side < 2; ++side) {
+        int cycle = 0;
+        float t = sc_salute_age(elapsed, side, &cycle);
+        if (t < 0 || t >= 1.0f) continue;
+        int k = cycle * 2 + side;
+        float cx = side ? 426 : 54, cy = 68 + (k * 53 % 115);
+        float fade = 1 - t, radius = 52 * t * (2 - t);
+        float ux = 1, uy = 0;
+        unsigned tint = colors[k & 3] | ((unsigned)(255 * fade) << 24);
+        if (t < 0.18f)
+            fx_star(&b, cx, cy, 13 * (1 - t / 0.18f), 0xffffffff);
+        for (int j = 0; j < 24; ++j) {
+            float speed = (j & 1) ? 0.64f : 1.0f;
+            float x = cx + ux * radius * speed;
+            float y = cy + uy * radius * speed + 32 * t * t;
+            float tail = (2 + 9 * fade) * speed;
+            fx_line(&b, x, y, -ux * tail, -uy * tail - 6 * t, 0.85f, tint);
+            fx_star(&b, x, y, 0.7f + 1.7f * fade, ABGR(255,244,205,255 * fade));
+            float next = ux * 0.965926f - uy * 0.258819f;
+            uy = ux * 0.258819f + uy * 0.965926f;
+            ux = next;
+        }
+    }
+    if (!b.n) return;
+    sceGuDisable(GU_TEXTURE_2D);
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_FIX, 0, 0xffffff);
+    sceKernelDcacheWritebackRange(b.v, b.n * sizeof(CVertex));
+    sceGumDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
+                    b.n, 0, b.v);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+    sceGuDisable(GU_BLEND);
+}
+
 static void draw_stats_screen(void)
 {
     /* Rows are revealed by stats_update (one per 500 ms, at most one per
@@ -7209,6 +7251,7 @@ static void draw_stats_screen(void)
     if (rows > 6) rows = 6;
 
     ui_dim(150);
+    if (stats_salute_stage) draw_stats_salute(screen_time - stats_salute_start);
     ui_panel(&t_frame_tex, 108, 36, 372, 236);
     ui_title(sstr(SC_STR_STATS), 240, 48, 17.0f);
     /* One label column (x=162, after the icon column) for every row;
@@ -7249,7 +7292,9 @@ static void draw_stats_screen(void)
     if (rows >= 6) {
         ui_label(sstr(SC_STR_COMPLETENESS), 162, 184, 14.0f, UI_TEXT, 0);
         snprintf(line, sizeof(line), "%d%%", stats_completeness());
-        ui_label(line, 350, 184, 13.0f, UI_GOLD, 2);
+        float size = stats_salute_stage ?
+            15.0f + 1.5f * sinf(6.0f * (screen_time - stats_salute_start)) : 13.0f;
+        ui_label(line, 350, 184, size, UI_GOLD, 2);
     }
     if (rows >= 6 && screen_time >= 3.5f) {
         /* Highlight pill instead of the button texture: t_button is

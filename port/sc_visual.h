@@ -2,6 +2,20 @@
 #define SC_VISUAL_H
 #include <math.h>
 
+static inline int sc_salute_ready(int rows, int percent)
+{
+    return rows >= 6 && percent == 100;
+}
+
+/* Left and right volleys start with the two results-screen cues. */
+static inline float sc_salute_age(float elapsed, int side, int *cycle)
+{
+    float local = elapsed - 0.5f * side;
+    if (local < 0) return -1;
+    *cycle = (int)(local / 1.4f);
+    return local - 1.4f * *cycle;
+}
+
 /* Xbox CLevelObj.DrawWaterfall. UVs are measured from the top of
    the original stream, even when only its lower part is on screen. */
 typedef struct {
